@@ -1,0 +1,64 @@
+import XCTest
+@testable import UPnPCastCore
+
+final class PlaybackPlannerTests: XCTestCase {
+    private func media(ext: String = "mkv", video: String = "h264", height: Int = 1080,
+                       audio: [AudioTrack] = [AudioTrack(id: 1, codec: "ac3", channels: 6, language: "fre", title: "FR")],
+                       subtitles: [SubtitleTrack] = []) -> MediaFile {
+        MediaFile(url: URL(fileURLWithPath: "/tmp/film.\(ext)"), duration: 10, size: 1000,
+                  videoCodec: video, width: 1920, height: height,
+                  audioTracks: audio, subtitleTracks: subtitles)
+    }
+    private let planner = PlaybackPlanner()
+
+    func testDirectPlayForCompatibleMKV() {
+        let m = media()
+        XCTAssertEqual(planner.plan(media: m, audio: m.audioTracks[0], subtitle: nil),
+                       .direct(fileURL: m.url, mime: "video/x-matroska"))
+    }
+
+    func testSubtitleForcesTranscode() {
+        let sub = SubtitleTrack(id: 3, codec: "subrip", language: "eng", title: "EN")
+        let m = media(subtitles: [sub])
+        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: sub) else {
+            return XCTFail("attendu ffmpeg")
+        }
+        XCTAssertTrue(args.contains("libx264"))
+        XCTAssertTrue(args.contains { $0.contains("subtitles=") && $0.contains("si=3") })
+    }
+
+    func testNonDefaultAudioForcesTranscodeAndMap() {
+        let audio = [AudioTrack(id: 1, codec: "ac3", channels: 6, language: "fre", title: "FR"),
+                     AudioTrack(id: 2, codec: "aac", channels: 2, language: "eng", title: "EN")]
+        let m = media(audio: audio)
+        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: audio[1], subtitle: nil) else {
+            return XCTFail("attendu ffmpeg")
+        }
+        XCTAssertTrue(args.contains("0:2"))
+        XCTAssertTrue(args.contains("copy"))
+    }
+
+    func testBitmapSubtitleUsesOverlayAndScaleFor4K() {
+        let sub = SubtitleTrack(id: 4, codec: "hdmv_pgs_subtitle", language: "fre", title: "FR")
+        let m = media(height: 2160, subtitles: [sub])
+        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: sub) else {
+            return XCTFail("attendu ffmpeg")
+        }
+        let graph = args.first { $0.contains("overlay") } ?? ""
+        XCTAssertTrue(graph.contains("scale=-2:1080"))
+        XCTAssertTrue(graph.contains("[0:4]"))
+    }
+
+    func testAudioLessFileUsesAn() {
+        let m = media(audio: [])
+        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: nil, subtitle: nil) else {
+            return XCTFail("attendu ffmpeg")
+        }
+        XCTAssertTrue(args.contains("-an"))
+    }
+
+    func testFilterPathEscaping() {
+        XCTAssertEqual(PlaybackPlanner.escapeFilterPath("/Vidéos/l'été: 1.mkv"),
+                       "/Vidéos/l\\'été\\: 1.mkv")
+    }
+}
