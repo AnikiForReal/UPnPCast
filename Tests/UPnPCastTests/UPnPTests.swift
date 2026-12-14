@@ -2,6 +2,12 @@ import XCTest
 @testable import UPnPCastCore
 
 final class UPnPTests: XCTestCase {
+    func testSearchMessageIsWellFormed() {
+        XCTAssertTrue(SSDP.searchMessage.hasPrefix("M-SEARCH * HTTP/1.1\r\n"))
+        XCTAssertTrue(SSDP.searchMessage.contains("ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n"))
+        XCTAssertTrue(SSDP.searchMessage.hasSuffix("\r\n\r\n"))
+    }
+
     func testParsesSSDPResponse() {
         let text = "HTTP/1.1 200 OK\r\n" +
             "LOCATION: http://192.168.49.1:49153/nmrDescription.xml\r\n" +

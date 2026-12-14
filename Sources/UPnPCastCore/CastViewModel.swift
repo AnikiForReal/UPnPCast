@@ -100,12 +100,19 @@ final class CastViewModel: ObservableObject {
         guard !isScanning else { return }
         isScanning = true
         Task.detached { [weak self] in
-            let found = SSDP.discover(timeout: 3)
+            // La session réseau local peut démarrer après l'app : on réessaie.
+            var found: [UPnPDevice] = []
+            for attempt in 0..<3 {
+                found = SSDP.discover(timeout: 4)
+                if !found.isEmpty { break }
+                if attempt < 2 { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+            }
             var described: [UPnPDevice] = []
             for device in found {
                 if let fetched = try? await DeviceDescription.fetch(device) {
                     described.append(fetched)
                 } else {
+                    upnpLog.error("Description illisible pour \(device.location.absoluteString)")
                     described.append(device)
                 }
             }
