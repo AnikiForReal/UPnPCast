@@ -2,13 +2,14 @@ import Foundation
 
 enum UPnPError: LocalizedError {
     case noControlURL
-    case http(Int)
+    case http(action: String, code: Int)
     case fault(String)
 
     var errorDescription: String? {
         switch self {
         case .noControlURL: return "Ce téléviseur n'expose pas de contrôle AVTransport."
-        case .http(let code): return "Le téléviseur a répondu HTTP \(code)."
+        case .http(let action, let code):
+            return "Le téléviseur a refusé \(action) (HTTP \(code))."
         case .fault(let code): return "Le téléviseur a refusé la commande (erreur UPnP \(code))."
         }
     }
@@ -37,7 +38,7 @@ enum SOAP {
 
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status >= 400 { throw UPnPError.http(status) }
+        if status >= 400 { throw UPnPError.http(action: action, code: status) }
         let xml = String(decoding: data, as: UTF8.self)
         // Certaines TV renvoient un fault UPnP avec un statut HTTP 200.
         if xml.contains("<s:Fault") || xml.contains("<UPnPError") {

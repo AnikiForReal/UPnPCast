@@ -387,7 +387,8 @@ final class CastViewModel: ObservableObject {
 
     /// Conversion à la volée : ffmpeg écrit un MP4 fragmenté servi au fur et à mesure.
     private func startStreamingTranscode(arguments: [String], mime: String, estimatedSize: Int64,
-                                         media: MediaFile, device: UPnPDevice, gen: Int) throws {
+                                         media: MediaFile, device: UPnPDevice, gen: Int,
+                                         restart: Bool = false) throws {
         guard let tools else { return }
         let output = FileManager.default.temporaryDirectory
             .appendingPathComponent("UPnPCast-\(UUID().uuidString).mp4")
@@ -431,7 +432,8 @@ final class CastViewModel: ObservableObject {
                                      isComplete: { !process.isRunning })
         try startServerAndPlay(device: device, media: media, mime: mime,
                                size: estimatedSize, gen: gen, resume: 0, seekable: false,
-                               audioCodec: selectedAudio != nil ? "aac" : nil)
+                               audioCodec: selectedAudio != nil ? "aac" : nil,
+                               restart: restart)
     }
 
     /// Saut pendant une conversion à la volée : relance ffmpeg à la position demandée
@@ -448,6 +450,9 @@ final class CastViewModel: ObservableObject {
         ffmpeg = nil
         pollTask?.cancel()
         pollTask = nil
+        // Nouvelle génération : l'ancienne boucle de suivi ne doit pas arrêter le nouveau flux.
+        generation += 1
+        let gen = generation
         removeConvertedFile()
         transcodeOffset = target
         position = target
@@ -455,10 +460,11 @@ final class CastViewModel: ObservableObject {
         conversionProgress = 0
         notice = nil
         isPaused = false
+        clientConnected = false
         do {
             try startStreamingTranscode(arguments: arguments, mime: mime,
                                         estimatedSize: estimatedSize, media: media,
-                                        device: device, gen: generation)
+                                        device: device, gen: gen, restart: true)
         } catch {
             fail(error.localizedDescription)
         }
@@ -466,7 +472,8 @@ final class CastViewModel: ObservableObject {
 
     private func startServerAndPlay(device: UPnPDevice, media: MediaFile, mime: String,
                                     size: Int64?, gen: Int, resume: Double,
-                                    seekable: Bool, audioCodec: String?) throws {
+                                    seekable: Bool, audioCodec: String?,
+                                    restart: Bool = false) throws {
         isSeekable = seekable
         if !serverStarted {
             try server.start()
@@ -494,7 +501,24 @@ final class CastViewModel: ObservableObject {
 
         enqueueTransport {
             do {
-                try await transport.setURI(url: url, metadata: metadata)
+                if restart {
+                    // La TV Philips refuse SetAVTransportURI en cours de lecture (HTTP 500) :
+                    // on l'arrête et on attend qu'elle ait fini sa transition.
+                    try? await transport.stop()
+                    for _ in 0..<10 {
+                        let state = (try? await transport.transportState()) ?? ""
+                        if state == "STOPPED" || state == "NO_MEDIA_PRESENT" { break }
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                    }
+                }
+                do {
+                    try await transport.setURI(url: url, metadata: metadata)
+                } catch {
+                    guard restart else { throw error }
+                    // Transition encore en cours : une seconde tentative après une pause.
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    try await transport.setURI(url: url, metadata: metadata)
+                }
                 try await transport.play()
                 if seekable, resume > 30 {
                     // Laisse à la TV le temps de démarrer avant de la déplacer.
