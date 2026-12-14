@@ -18,13 +18,14 @@ final class PlaybackPlannerTests: XCTestCase {
     }
 
     func testSubtitleForcesTranscode() {
-        let sub = SubtitleTrack(id: 3, codec: "subrip", language: "eng", title: "EN")
-        let m = media(subtitles: [sub])
-        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: sub) else {
+        let first = SubtitleTrack(id: 3, codec: "subrip", language: "fre", title: "FR")
+        let second = SubtitleTrack(id: 5, codec: "subrip", language: "eng", title: "EN")
+        let m = media(subtitles: [first, second])
+        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: second) else {
             return XCTFail("attendu ffmpeg")
         }
         XCTAssertTrue(args.contains("libx264"))
-        XCTAssertTrue(args.contains { $0.contains("subtitles=") && $0.contains("si=3") })
+        XCTAssertTrue(args.contains { $0.contains("subtitles=") && $0.contains("si=1") })
     }
 
     func testNonDefaultAudioForcesTranscodeAndMap() {

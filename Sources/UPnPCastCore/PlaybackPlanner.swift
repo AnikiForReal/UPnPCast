@@ -70,7 +70,9 @@ struct PlaybackPlanner {
             } else {
                 var filters: [String] = []
                 if scale { filters.append("scale=-2:1080") }
-                filters.append("subtitles=\(Self.escapeFilterPath(media.url.path)):si=\(subtitle.id)")
+                // si= attend l'index parmi les sous-titres, pas l'index global du flux.
+                let ordinal = media.subtitleTracks.firstIndex { $0.id == subtitle.id } ?? 0
+                filters.append("subtitles=\(Self.escapeFilterPath(media.url.path)):si=\(ordinal)")
                 args += ["-vf", filters.joined(separator: ","), "-map", "0:v:0"]
             }
         } else {
