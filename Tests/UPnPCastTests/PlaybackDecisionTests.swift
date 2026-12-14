@@ -66,11 +66,23 @@ final class PlaybackDecisionTests: XCTestCase {
         let m = media(height: 2160, hdr: true)
         let decision = planner.decide(media: m, audio: m.audioTracks[0],
                                       subtitle: nil, capabilities: nil)
-        guard case .ffmpeg(let args, _) = decision.plan else { return XCTFail("attendu ffmpeg") }
+        guard case .ffmpeg(let args, _, _) = decision.plan else { return XCTFail("attendu ffmpeg") }
         let filter = args.first { $0.contains("tonemap") } ?? ""
         XCTAssertTrue(filter.contains("zscale=t=linear"))
         XCTAssertTrue(filter.contains("scale=-2:1080"))
         XCTAssertTrue(decision.reason.contains("HDR"))
+    }
+
+    func testTranscodeTargetsFragmentedMP4() {
+        let m = media(subtitles: [SubtitleTrack(id: 3, codec: "subrip", language: "fre", title: "FR")])
+        let decision = planner.decide(media: m, audio: m.audioTracks[0],
+                                      subtitle: m.subtitleTracks[0], capabilities: nil)
+        guard case .ffmpeg(let args, let mime, let size) = decision.plan
+        else { return XCTFail("attendu ffmpeg") }
+        XCTAssertEqual(mime, "video/mp4")
+        XCTAssertTrue(args.contains("+frag_keyframe+empty_moov+default_base_moof"))
+        XCTAssertTrue(args.contains("mp4"))
+        XCTAssertGreaterThan(size, 0)
     }
 
     func testDirectReasonMentionsDirectPlay() {

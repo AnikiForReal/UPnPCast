@@ -42,9 +42,9 @@ final class UPnPTests: XCTestCase {
         XCTAssertTrue(didl.contains("AVC_MKV_HP_HD_AC3"))
     }
 
-    func testDIDLOmitsSizeAndProfileForTranscode() {
-        let didl = DIDL.metadata(title: "Film", url: "http://mac:8791/stream.ts",
-                                 mime: "video/MP2T", size: nil, duration: "0:05:00",
+    func testDIDLForTranscodeOmitsSize() {
+        let didl = DIDL.metadata(title: "Film", url: "http://mac:8791/stream.mp4",
+                                 mime: "video/mp4", size: nil, duration: "0:05:00",
                                  audioCodec: "aac")
         XCTAssertFalse(didl.contains("size="))
         XCTAssertFalse(didl.contains("DLNA.ORG_PN"))

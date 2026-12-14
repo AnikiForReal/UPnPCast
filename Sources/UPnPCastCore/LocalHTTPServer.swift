@@ -4,7 +4,9 @@ import Darwin
 final class LocalHTTPServer {
     enum Source {
         case file(URL, mime: String)
-        case stream(FileHandle, mime: String)
+        /// Fichier en cours d'écriture par ffmpeg : la TV peut relire une partie déjà écrite.
+        /// `expectedSize` est annoncée comme taille finale (la TV exige un Content-Length).
+        case growingFile(URL, mime: String, expectedSize: Int64, isComplete: () -> Bool)
     }
 
     private static let dlnaFlags = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;" +
@@ -13,7 +15,6 @@ final class LocalHTTPServer {
     private let lock = NSLock()
     private var listenFD: Int32 = -1
     private var _running = false
-    private var streamBusy = false
     private var _source: Source?
 
     private(set) var port: UInt16 = 0
@@ -72,7 +73,6 @@ final class LocalHTTPServer {
         lock.lock()
         listenFD = fd
         _running = true
-        streamBusy = false
         lock.unlock()
 
         let thread = Thread { [weak self] in self?.acceptLoop(fd) }
@@ -130,13 +130,24 @@ final class LocalHTTPServer {
         let source = _source
         lock.unlock()
 
+        let path = parts.count > 1 ? String(parts[1]) : "?"
+        let kind: String
+        switch source {
+        case .file: kind = "fichier"
+        case .growingFile: kind = "fichier en cours"
+        case nil: kind = "aucune"
+        }
+        onLog?("\(method) \(path) range=\(headers["range"] ?? "-") source=\(kind)")
+
         onClientConnected?()
 
         switch source {
         case .file(let url, let mime):
             serveFile(fd: fd, url: url, mime: mime, method: method, range: headers["range"])
-        case .stream(let handle, let mime):
-            serveStream(fd: fd, handle: handle, mime: mime, method: method)
+        case .growingFile(let url, let mime, let expectedSize, let isComplete):
+            serveGrowingFile(fd: fd, url: url, mime: mime, method: method,
+                             range: headers["range"], expectedSize: expectedSize,
+                             isComplete: isComplete)
         case nil:
             _ = writeAll(fd, Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".utf8))
         }
@@ -199,34 +210,81 @@ final class LocalHTTPServer {
         }
     }
 
-    private func serveStream(fd: Int32, handle: FileHandle, mime: String, method: String) {
-        // Un seul client à la fois : deux lectures du même pipe le corrompraient.
-        lock.lock()
-        let busy = streamBusy
-        if !busy { streamBusy = true }
-        lock.unlock()
-        guard !busy else {
-            _ = writeAll(fd, Data("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".utf8))
+    /// Sert un fichier qu'ffmpeg est encore en train d'écrire. Les requêtes Range
+    /// déjà écrites sont servies depuis le disque ; au-delà, on attend l'écriture.
+    private func serveGrowingFile(fd: Int32, url: URL, mime: String, method: String,
+                                  range: String?, expectedSize: Int64,
+                                  isComplete: () -> Bool) {
+        let size = max(expectedSize, 1)
+        var start: Int64 = 0
+        var end = size - 1
+        var partial = false
+        if let range, range.hasPrefix("bytes=") {
+            let spec = range.dropFirst("bytes=".count)
+            let bounds = spec.split(separator: "-", omittingEmptySubsequences: false)
+            if bounds.count > 1, bounds[0].isEmpty, let suffix = Int64(bounds[1]) {
+                start = max(0, size - suffix)
+                partial = true
+            } else if let first = bounds.first, let requestedStart = Int64(first) {
+                start = requestedStart
+                if bounds.count > 1, let requestedEnd = Int64(bounds[1]) {
+                    end = min(requestedEnd, size - 1)
+                }
+                partial = true
+            }
+        }
+        guard start >= 0, start <= end else {
+            let header = "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                "Content-Range: bytes */\(size)\r\nContent-Length: 0\r\n\r\n"
+            _ = writeAll(fd, Data(header.utf8))
             return
         }
-        defer {
-            lock.lock()
-            streamBusy = false
-            lock.unlock()
-        }
 
-        var header = "HTTP/1.1 200 OK\r\n"
+        let status = partial ? "206 Partial Content" : "200 OK"
+        var header = "HTTP/1.1 \(status)\r\n"
+        if partial {
+            header += "Content-Range: bytes \(start)-\(end)/\(size)\r\n"
+        }
+        header += "Content-Length: \(end - start + 1)\r\n"
         header += "Content-Type: \(mime)\r\n"
+        header += "Accept-Ranges: bytes\r\n"
         header += "transferMode.dlna.org: Streaming\r\n"
         header += "contentFeatures.dlna.org: http-get:*:\(mime):\(Self.dlnaFlags)\r\n"
         header += "Connection: close\r\n\r\n"
         guard writeAll(fd, Data(header.utf8)) else { return }
         if method == "HEAD" { return }
 
-        while true {
-            let data = handle.availableData
-            if data.isEmpty { break }
-            guard writeAll(fd, data) else { return }
+        // ffmpeg peut mettre un instant à créer le fichier.
+        var handle: FileHandle?
+        while handle == nil {
+            handle = try? FileHandle(forReadingFrom: url)
+            if handle == nil {
+                if isComplete() { return }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
+        guard let handle else { return }
+        defer { try? handle.close() }
+        try? handle.seek(toOffset: UInt64(start))
+        var position = start
+        while position <= end {
+            let written = (try? FileManager.default
+                .attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+            if position < written {
+                let want = Int(min(256 * 1024, min(end - position + 1, written - position)))
+                let chunk = handle.readData(ofLength: want)
+                if chunk.isEmpty { break }
+                guard writeAll(fd, chunk) else {
+                    onLog?("client parti à \(position) octets")
+                    return
+                }
+                position += Int64(chunk.count)
+            } else if isComplete() {
+                onLog?("fichier complet, \(position) octets servis")
+                break
+            } else {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
         }
     }
 

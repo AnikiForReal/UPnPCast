@@ -61,46 +61,43 @@ final class LocalHTTPServerTests: XCTestCase {
         XCTAssertEqual(invalid.1["Content-Range"], "bytes */1000")
     }
 
-    func testStreamSource() throws {
-        let bytes = (0..<4096).map { UInt8($0 % 256) }
-        let url = try makeFile(bytes: bytes)
-        let handle = try FileHandle(forReadingFrom: url)
+    func testGrowingFileWaitsForData() throws {
+        let url = tempDir.appendingPathComponent("growing.bin")
+        let first = [UInt8](repeating: 1, count: 500)
+        try Data(first).write(to: url)
+        var complete = false
         let server = LocalHTTPServer()
-        server.source = .stream(handle, mime: "video/MP2T")
+        server.source = .growingFile(url, mime: "video/mp4", expectedSize: 1000,
+                                     isComplete: { complete })
         try server.start()
-        defer { server.stop(); try? handle.close() }
+        defer { server.stop() }
 
-        let response = try get(URL(string: "http://127.0.0.1:\(server.port)/stream")!)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+            let handle = try? FileHandle(forWritingTo: url)
+            handle?.seekToEndOfFile()
+            handle?.write(Data([UInt8](repeating: 2, count: 500)))
+            try? handle?.close()
+            complete = true
+        }
+
+        let response = try get(URL(string: "http://127.0.0.1:\(server.port)/growing")!)
         XCTAssertEqual(response.0, 200)
-        XCTAssertEqual(response.2, Data(bytes))
+        XCTAssertEqual(response.2.count, 1000)
+        XCTAssertEqual(Array(response.2.prefix(500)), first)
     }
 
-    func testSecondStreamClientGets503() throws {
-        let bytes = [UInt8](repeating: 9, count: 8_000_000)
-        let url = try makeFile(bytes: bytes)
-        let handle = try FileHandle(forReadingFrom: url)
+    func testGrowingFileServesRange() throws {
+        let bytes = (0..<1000).map { UInt8($0 % 256) }
         let server = LocalHTTPServer()
-        server.source = .stream(handle, mime: "video/MP2T")
+        server.source = .growingFile(try makeFile(bytes: bytes), mime: "video/mp4",
+                                     expectedSize: 1000, isComplete: { true })
         try server.start()
-        defer { server.stop(); try? handle.close() }
+        defer { server.stop() }
 
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = server.port.bigEndian
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        _ = withUnsafePointer(to: &addr) { p in
-            p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        let request = "GET /stream HTTP/1.1\r\n\r\n"
-        _ = request.withCString { write(fd, $0, strlen($0)) }
-        Thread.sleep(forTimeInterval: 0.3)   // laisse le serveur bloquer sur l'écriture
-
-        let second = try get(URL(string: "http://127.0.0.1:\(server.port)/stream")!)
-        XCTAssertEqual(second.0, 503)
-        close(fd)
+        let part = try get(URL(string: "http://127.0.0.1:\(server.port)/g")!, range: "bytes=100-199")
+        XCTAssertEqual(part.0, 206)
+        XCTAssertEqual(part.2, Data(bytes[100..<200]))
+        XCTAssertEqual(part.1["Content-Range"], "bytes 100-199/1000")
     }
 
     func testServerSurvivesClientDisconnect() throws {        let bytes = [UInt8](repeating: 7, count: 2_000_000)

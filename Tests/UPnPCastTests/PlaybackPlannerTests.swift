@@ -21,7 +21,7 @@ final class PlaybackPlannerTests: XCTestCase {
         let first = SubtitleTrack(id: 3, codec: "subrip", language: "fre", title: "FR")
         let second = SubtitleTrack(id: 5, codec: "subrip", language: "eng", title: "EN")
         let m = media(subtitles: [first, second])
-        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: second) else {
+        guard case .ffmpeg(let args, _, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: second) else {
             return XCTFail("attendu ffmpeg")
         }
         XCTAssertTrue(args.contains("libx264"))
@@ -32,7 +32,7 @@ final class PlaybackPlannerTests: XCTestCase {
         let audio = [AudioTrack(id: 1, codec: "ac3", channels: 6, language: "fre", title: "FR"),
                      AudioTrack(id: 2, codec: "aac", channels: 2, language: "eng", title: "EN")]
         let m = media(audio: audio)
-        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: audio[1], subtitle: nil) else {
+        guard case .ffmpeg(let args, _, _) = planner.plan(media: m, audio: audio[1], subtitle: nil) else {
             return XCTFail("attendu ffmpeg")
         }
         XCTAssertTrue(args.contains("0:2"))
@@ -42,7 +42,7 @@ final class PlaybackPlannerTests: XCTestCase {
     func testBitmapSubtitleUsesOverlayAndScaleFor4K() {
         let sub = SubtitleTrack(id: 4, codec: "hdmv_pgs_subtitle", language: "fre", title: "FR")
         let m = media(height: 2160, subtitles: [sub])
-        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: sub) else {
+        guard case .ffmpeg(let args, _, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: sub) else {
             return XCTFail("attendu ffmpeg")
         }
         let graph = args.first { $0.contains("overlay") } ?? ""
@@ -52,7 +52,7 @@ final class PlaybackPlannerTests: XCTestCase {
 
     func testAudioLessFileUsesAn() {
         let m = media(audio: [])
-        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: nil, subtitle: nil) else {
+        guard case .ffmpeg(let args, _, _) = planner.plan(media: m, audio: nil, subtitle: nil) else {
             return XCTFail("attendu ffmpeg")
         }
         XCTAssertTrue(args.contains("-an"))
@@ -60,7 +60,7 @@ final class PlaybackPlannerTests: XCTestCase {
 
     func testNonH264IsReencodedNotCopied() {
         let m = media(video: "hevc", height: 2160)
-        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: nil) else {
+        guard case .ffmpeg(let args, _, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: nil) else {
             return XCTFail("attendu ffmpeg")
         }
         XCTAssertTrue(args.contains("libx264"))
@@ -72,7 +72,7 @@ final class PlaybackPlannerTests: XCTestCase {
         let external = SubtitleTrack(id: -1, codec: "ass", language: "", title: "film.fr",
                                      externalURL: URL(fileURLWithPath: "/tmp/abc.ass"))
         let m = media(subtitles: [])
-        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: external) else {
+        guard case .ffmpeg(let args, _, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: external) else {
             return XCTFail("attendu ffmpeg")
         }
         let filter = args.first { $0.contains("subtitles=") } ?? ""
@@ -85,7 +85,7 @@ final class PlaybackPlannerTests: XCTestCase {
         let external = SubtitleTrack(id: -1, codec: "ass", language: "", title: "film.fr",
                                      externalURL: URL(fileURLWithPath: "/tmp/abc.ass"))
         let m = media(height: 2160, subtitles: [])
-        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: external) else {
+        guard case .ffmpeg(let args, _, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: external) else {
             return XCTFail("attendu ffmpeg")
         }
         let filter = args.first { $0.contains("subtitles=") } ?? ""

@@ -2,7 +2,8 @@ import Foundation
 
 enum PlaybackPlan: Equatable {
     case direct(fileURL: URL, mime: String)
-    case ffmpeg(arguments: [String], mime: String)
+    /// `estimatedSize` : la TV exige un Content-Length, même pour un flux.
+    case ffmpeg(arguments: [String], mime: String, estimatedSize: Int64)
 }
 
 struct PlaybackDecision: Equatable {
@@ -147,7 +148,8 @@ struct PlaybackPlanner {
         }
 
         args += reencode
-            ? ["-c:v", "libx264", "-preset", "veryfast"]
+            ? ["-c:v", "libx264", "-preset", "veryfast",
+               "-b:v", "6M", "-maxrate", "8M", "-bufsize", "16M"]
             : ["-c:v", "copy"]
 
         if let audio {
@@ -156,8 +158,19 @@ struct PlaybackPlanner {
             args += ["-an"]
         }
 
-        args += ["-f", "mpegts", "pipe:1"]
-        return .ffmpeg(arguments: args, mime: "video/MP2T")
+        // MP4 fragmenté : seul conteneur que cette génération de TV accepte en flux,
+        // et le seul qui reste lisible quand on ne connaît pas la taille finale.
+        args += ["-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+                 "-f", "mp4", "pipe:1"]
+        // La TV refuse un flux sans Content-Length : on annonce une borne haute.
+        let estimated: Int64
+        if reencode {
+            // 6 Mb/s vidéo + 256 kb/s audio, avec une marge : la TV exige une borne haute.
+            estimated = Int64(media.duration * 0.85 * 1_048_576) + 1_048_576
+        } else {
+            estimated = Int64(Double(media.size) * 1.02) + 1_048_576
+        }
+        return .ffmpeg(arguments: args, mime: "video/mp4", estimatedSize: estimated)
     }
 
     private func directReason(media: MediaFile, audio: AudioTrack?) -> String {

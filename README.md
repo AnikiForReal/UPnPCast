@@ -117,10 +117,12 @@ Les sous-titres externes sont oubliés quand on charge une autre vidéo.
   des règles conservatrices (MKV ou MP4/M4V en H.264 avec AC3/AAC/MP3, première piste
   audio, sans sous-titre). Le fichier est servi tel quel en HTTP avec support des
   requêtes `Range`.
-- **Conversion à la volée** sinon : ffmpeg produit un flux MPEG-TS (H.264 + AAC 256 kb/s)
-  servi par le serveur local. La vidéo est copiée si elle est déjà dans un codec que la
-  TV lit, sinon réencodée en `libx264 -preset veryfast`, avec passage en 1080p si la
-  source est plus grande.
+- **Conversion à la volée** sinon : ffmpeg écrit un MP4 fragmenté (H.264 6 Mb/s + AAC
+  256 kb/s) dans un fichier temporaire, servi au fur et à mesure par le serveur local.
+  La vidéo est copiée si elle est déjà dans un codec que la TV lit, sinon réencodée en
+  `libx264 -preset veryfast`, avec passage en 1080p si la source est plus grande.
+  Le serveur annonce une taille finale estimée : certaines TV refusent un flux sans
+  `Content-Length`, et celle-ci relit parfois une partie déjà téléchargée.
 - **HDR** (PQ ou HLG) : converti en SDR BT.709 (`zscale` + `tonemap`) pour éviter les
   couleurs délavées sur une TV SDR.
 - Sous-titres texte : incrustés via le filtre `subtitles` (libass).
@@ -130,8 +132,8 @@ Les sous-titres externes sont oubliés quand on charge une autre vidéo.
 
 ## Limites de la v1
 
-- Avance/retour impossible sur un flux converti à la volée ; cocher « Convertir d'abord »
-  (attente avant lecture) ou lire en direct.
+- Avance/retour impossible pendant une conversion à la volée (le MP4 n'a pas encore
+  d'index) ; cocher « Convertir d'abord » (attente avant lecture) ou lire en direct.
 - 4K : réduit à 1080p lors d'une conversion.
 - Une seule TV à la fois, pas de file d'attente.
 - Les pistes de sous-titres non reconnues (exotiques) sont désactivées dans l'interface.
@@ -146,8 +148,8 @@ swift test
 ```
 
 Les tests couvrent l'analyse ffprobe, le choix du mode de lecture, le serveur HTTP
-(requêtes `Range`, flux, déconnexion client), l'analyse des réponses SSDP/SOAP et la
-détection des dépendances. Aucun test ne contacte de téléviseur.
+(requêtes `Range`, fichier en cours d'écriture, déconnexion client), l'analyse des
+réponses SSDP/SOAP et la détection des dépendances. Aucun test ne contacte de téléviseur.
 
 ## Licence
 

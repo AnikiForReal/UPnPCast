@@ -8,7 +8,13 @@ enum DIDL {
         switch mime {
         case "video/x-matroska":
             // Le profil annoncé doit correspondre à l'audio réel, sinon certaines TV refusent.
-            let profile = audioCodec == "ac3" ? "DLNA.ORG_PN=AVC_MKV_HP_HD_AC3;" : ""
+            let profile: String
+            switch audioCodec {
+            case "ac3": profile = "DLNA.ORG_PN=AVC_MKV_HP_HD_AC3;"
+            case "aac": profile = "DLNA.ORG_PN=AVC_MKV_HP_HD_AAC_MULT5;"
+            case "mp3": profile = "DLNA.ORG_PN=AVC_MKV_HP_HD_MPEG1_L3;"
+            default: profile = ""
+            }
             return "http-get:*:video/x-matroska:\(profile)\(flags)"
         case "video/mp4":
             return "http-get:*:video/mp4:\(flags)"
