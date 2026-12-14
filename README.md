@@ -20,8 +20,9 @@ libass**, donc sans incrustation des sous-titres texte.
 ./install.sh
 ```
 
-Le script vérifie macOS, Homebrew et `ffmpeg-full`, installe ce qui manque, puis
-contrôle que `ffprobe` et le filtre `subtitles` sont disponibles. Relancé, il ne fait rien.
+Le script vérifie macOS, Homebrew et `ffmpeg-full`, installe `ffmpeg-full` s'il manque
+(Homebrew doit déjà être présent), puis contrôle que `ffprobe` et le filtre `subtitles`
+sont disponibles. Relancé, il ne fait rien.
 
 Pour un simple diagnostic, sans rien modifier :
 
@@ -106,7 +107,7 @@ dans la vidéo :
 - **Fichier…** : un `.srt`, `.ass`, `.ssa` ou `.vtt` local.
 - **Depuis une URL…** : un lien `http(s)` vers l'un de ces formats (5 Mo maximum).
 
-Le fichier est converti en ASS UTF-8 et incrusté comme une piste intégrée. L'encodage
+Le fichier est converti en ASS UTF-8 puis incrusté dans l'image. L'encodage
 est détecté automatiquement (UTF-8, UTF-16, sinon Windows-1252 — fréquent pour les
 `.srt` français). Un **décalage** de -30 à +30 s est disponible quand un sous-titre
 externe est sélectionné, pour resynchroniser.
@@ -123,8 +124,9 @@ Les sous-titres externes sont oubliés quand on charge une autre vidéo.
   requêtes `Range`.
 - **Conversion à la volée** sinon : ffmpeg écrit un MP4 fragmenté (H.264 6 Mb/s + AAC
   256 kb/s) dans un fichier temporaire, servi au fur et à mesure par le serveur local.
-  La vidéo est copiée si elle est déjà dans un codec que la TV lit, sinon réencodée en
-  `libx264 -preset veryfast`, avec passage en 1080p si la source est plus grande.
+  La vidéo est copiée si elle est déjà dans un codec que la TV lit et qu'aucun sous-titre
+  n'est incrusté ; sinon elle est réencodée en `libx264 -preset veryfast`, avec passage
+  en 1080p si la source est plus grande.
   Le serveur annonce une taille finale estimée : certaines TV refusent un flux sans
   `Content-Length`, et celle-ci relit parfois une partie déjà téléchargée. La
   progression de la conversion s'affiche pendant la lecture.
@@ -133,7 +135,8 @@ Les sous-titres externes sont oubliés quand on charge une autre vidéo.
 - Sous-titres texte : incrustés via le filtre `subtitles` (libass).
 - Sous-titres bitmap (PGS, VobSub) : incrustés via `overlay`.
 - Un garde-fou échoue au bout de 30 s si la TV ne demande jamais le flux, avec un
-  message explicite au lieu de « Préparation… » sans fin.
+  message explicite au lieu de « Préparation… » sans fin. Si la TV demande le flux mais
+  s'arrête aussitôt (format refusé), l'application le signale aussi.
 
 ## Limites de la v1
 
@@ -152,9 +155,10 @@ Les sous-titres externes sont oubliés quand on charge une autre vidéo.
 swift test
 ```
 
-Les tests couvrent l'analyse ffprobe, le choix du mode de lecture, le serveur HTTP
-(requêtes `Range`, fichier en cours d'écriture, déconnexion client), l'analyse des
-réponses SSDP/SOAP et la détection des dépendances. Aucun test ne contacte de téléviseur.
+Les tests couvrent l'analyse ffprobe, le choix du mode de lecture (capacités DLNA, HDR,
+reprise à une position), le serveur HTTP (requêtes `Range`, fichier en cours d'écriture,
+déconnexion client), l'analyse des réponses SSDP/SOAP et la détection des dépendances.
+Aucun test ne contacte de téléviseur.
 
 ## Licence
 

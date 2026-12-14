@@ -359,8 +359,24 @@ final class CastViewModel: ObservableObject {
                     convert(arguments: arguments, mime: streamMime, media: media,
                             device: device, gen: gen, resume: resume, audioCodec: servedAudio)
                 } else {
-                    try startStreamingTranscode(arguments: arguments, mime: streamMime,
-                                                estimatedSize: estimatedSize, media: media,
+                    // Reprise : le flux démarre directement à la position mémorisée.
+                    var args = arguments
+                    var mime = streamMime
+                    var size = estimatedSize
+                    if resume > 30 {
+                        let live = PlaybackPlanner().decide(
+                            media: media, audio: selectedAudio, subtitle: subtitle,
+                            capabilities: device.capabilities, startAt: resume)
+                        if case .ffmpeg(let a, let m, let s) = live.plan {
+                            args = a
+                            mime = m
+                            size = s
+                            transcodeOffset = resume
+                            position = resume
+                        }
+                    }
+                    try startStreamingTranscode(arguments: args, mime: mime,
+                                                estimatedSize: size, media: media,
                                                 device: device, gen: gen)
                 }
             }
