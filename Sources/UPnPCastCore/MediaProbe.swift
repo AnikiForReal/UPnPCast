@@ -58,6 +58,8 @@ struct MediaFile: Equatable {
     let height: Int
     let audioTracks: [AudioTrack]
     let subtitleTracks: [SubtitleTrack]
+    /// HDR (PQ ou HLG) : la TV SDR afficherait des couleurs délavées.
+    var isHDR: Bool = false
 }
 
 enum MediaProbeError: LocalizedError, Equatable {
@@ -197,6 +199,7 @@ struct MediaProbe {
             width: video["width"] as? Int ?? 0,
             height: video["height"] as? Int ?? 0,
             audioTracks: audio,
-            subtitleTracks: subtitles)
+            subtitleTracks: subtitles,
+            isHDR: ["smpte2084", "arib-std-b67"].contains(video["color_transfer"] as? String ?? ""))
     }
 }

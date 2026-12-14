@@ -16,17 +16,26 @@ public struct ContentView: View {
             dropZone
             if let media = model.media {
                 mediaSummary(media)
+                Text(model.explanation)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 trackPickers(media)
             }
             devicePicker
-            actions
+            playbackControls
             Text(statusText)
                 .font(.callout)
                 .foregroundStyle(statusColor)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if let notice = model.notice {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
         }
         .padding(20)
-        .frame(minWidth: 520, minHeight: 420)
+        .frame(minWidth: 520, minHeight: 500)
         .onAppear {
             model.refreshDevices()
             dependency = Dependencies.check()
@@ -151,7 +160,9 @@ public struct ContentView: View {
 
     private func trackPickers(_ media: MediaFile) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("Piste audio", selection: $model.selectedAudioID) {
+            Picker("Piste audio", selection: Binding(
+                get: { model.selectedAudioID },
+                set: { model.selectAudio(id: $0) })) {
                 ForEach(media.audioTracks) { track in
                     Text(track.displayName).tag(Optional(track.id))
                 }
@@ -187,7 +198,9 @@ public struct ContentView: View {
 
     private var devicePicker: some View {
         HStack {
-            Picker("TV", selection: $model.selectedDeviceID) {
+            Picker("TV", selection: Binding(
+                get: { model.selectedDeviceID },
+                set: { model.selectDevice(id: $0) })) {
                 if model.devices.isEmpty {
                     Text("Aucune TV détectée").tag(String?.none)
                 }
@@ -210,14 +223,43 @@ public struct ContentView: View {
         }
     }
 
-    private var actions: some View {
-        HStack {
-            Button("Caster") { model.cast() }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!model.canCast)
-            Button("Arrêter") { model.stop() }
-                .disabled(!model.isCasting)
-            Spacer()
+    private var playbackControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if model.status == .converting {
+                ProgressView(value: model.conversionProgress)
+            } else if model.isCasting {
+                ProgressView(value: model.position, total: max(model.duration, 1))
+                HStack {
+                    Text(durationText(model.position))
+                    Spacer()
+                    Text(durationText(model.duration))
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Caster") { model.cast() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!model.canCast)
+                Button(model.isPaused ? "Reprendre" : "Pause") { model.togglePause() }
+                    .disabled(model.status != .casting)
+                Button("Arrêter") { model.stop() }
+                    .disabled(!model.isCasting)
+                Spacer()
+                if model.hasVolumeControl && model.isCasting {
+                    Image(systemName: "speaker.wave.2")
+                        .foregroundStyle(.secondary)
+                    Slider(value: Binding(
+                        get: { model.volume },
+                        set: { model.setVolume($0) }), in: 0...100)
+                        .frame(width: 120)
+                }
+            }
+            if model.needsConversion {
+                Toggle("Convertir d'abord (permet d'avancer et de reculer)", isOn: $model.prepareForSeek)
+                    .font(.caption)
+                    .disabled(model.isCasting)
+            }
         }
     }
 
@@ -229,6 +271,7 @@ public struct ContentView: View {
         case .starting: return "Préparation…"
         case .casting: return "Lecture sur la TV"
         case .downloading: return "Téléchargement du sous-titre…"
+        case .converting: return "Conversion… \(Int(model.conversionProgress * 100)) %"
         case .failed(let message): return message
         }
     }

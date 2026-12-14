@@ -115,21 +115,34 @@ enum SSDP {
 }
 
 enum DeviceDescription {
-    static func parse(xml: String, location: URL) -> (name: String, controlURL: URL?, serviceType: String?)? {
+    struct Services {
+        var name: String
+        var avTransport: (url: URL, type: String)?
+        var connectionManager: (url: URL, type: String)?
+        var renderingControl: (url: URL, type: String)?
+    }
+
+    static func parse(xml: String, location: URL) -> Services? {
         guard let rawName = rxFirst(xml, #"<friendlyName>([^<]*)</friendlyName>"#) else { return nil }
         let name = xmlUnescape(rawName).trimmingCharacters(in: .whitespacesAndNewlines)
 
+        var services = Services(name: name)
         for block in rxAll(xml, #"<service>(.*?)</service>"#) {
             guard let type = rxFirst(block, #"<serviceType>([^<]*)</serviceType>"#),
-                  type.contains("AVTransport"),
                   var control = rxFirst(block, #"<controlURL>([^<]*)</controlURL>"#)
             else { continue }
             control = control.trimmingCharacters(in: .whitespacesAndNewlines)
             // Résolu contre l'URL de description : gère les chemins relatifs et absolus.
-            let controlURL = URL(string: control, relativeTo: location)?.absoluteURL
-            return (name, controlURL, type)
+            guard let url = URL(string: control, relativeTo: location)?.absoluteURL else { continue }
+            if type.contains("AVTransport") {
+                services.avTransport = (url, type)
+            } else if type.contains("ConnectionManager") {
+                services.connectionManager = (url, type)
+            } else if type.contains("RenderingControl") {
+                services.renderingControl = (url, type)
+            }
         }
-        return (name, nil, nil)
+        return services
     }
 
     static func fetch(_ device: UPnPDevice) async throws -> UPnPDevice {
@@ -141,8 +154,21 @@ enum DeviceDescription {
         upnpLog.notice("Description \(device.location.absoluteString, privacy: .public) : \(parsed.name, privacy: .public)")
         var result = device
         result.name = parsed.name
-        result.controlURL = parsed.controlURL
-        result.serviceType = parsed.serviceType
+        result.controlURL = parsed.avTransport?.url
+        result.serviceType = parsed.avTransport?.type
+        result.connectionManagerURL = parsed.connectionManager?.url
+        result.connectionManagerType = parsed.connectionManager?.type
+        result.renderingControlURL = parsed.renderingControl?.url
+        result.renderingControlType = parsed.renderingControl?.type
+        if let url = parsed.connectionManager?.url, let type = parsed.connectionManager?.type {
+            do {
+                let sink = try await ConnectionManager.sink(controlURL: url, serviceType: type)
+                result.capabilities = DeviceCapabilities.parse(sink: sink)
+                upnpLog.notice("Capacités \(parsed.name, privacy: .public) : \(result.capabilities?.entries.count ?? 0, privacy: .public) formats")
+            } catch {
+                upnpLog.error("Capacités illisibles : \(error.localizedDescription, privacy: .public)")
+            }
+        }
         return result
     }
 }

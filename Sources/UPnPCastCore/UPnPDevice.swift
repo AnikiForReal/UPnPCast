@@ -7,6 +7,11 @@ struct UPnPDevice: Identifiable, Hashable {
     let location: URL
     var controlURL: URL?
     var serviceType: String?
+    var connectionManagerURL: URL?
+    var connectionManagerType: String?
+    var renderingControlURL: URL?
+    var renderingControlType: String?
+    var capabilities: DeviceCapabilities?
     var id: String { uuid }
 }
 

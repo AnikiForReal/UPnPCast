@@ -5,14 +5,30 @@ enum PlaybackPlan: Equatable {
     case ffmpeg(arguments: [String], mime: String)
 }
 
+struct PlaybackDecision: Equatable {
+    let plan: PlaybackPlan
+    /// Explication courte affichée dans l'interface.
+    let reason: String
+}
+
 struct PlaybackPlanner {
     init() {}
 
     func plan(media: MediaFile, audio: AudioTrack?, subtitle: SubtitleTrack?) -> PlaybackPlan {
-        if let direct = directPlan(media: media, audio: audio, subtitle: subtitle) {
-            return direct
+        decide(media: media, audio: audio, subtitle: subtitle, capabilities: nil).plan
+    }
+
+    func decide(media: MediaFile, audio: AudioTrack?, subtitle: SubtitleTrack?,
+                capabilities: DeviceCapabilities?) -> PlaybackDecision {
+        if let direct = directPlan(media: media, audio: audio, subtitle: subtitle,
+                                   capabilities: capabilities) {
+            return PlaybackDecision(plan: direct, reason: directReason(media: media, audio: audio))
         }
-        return ffmpegPlan(media: media, audio: audio, subtitle: subtitle)
+        return PlaybackDecision(
+            plan: ffmpegPlan(media: media, audio: audio, subtitle: subtitle,
+                             capabilities: capabilities),
+            reason: transcodeReason(media: media, audio: audio, subtitle: subtitle,
+                                    capabilities: capabilities))
     }
 
     static func mime(forExtension ext: String) -> String {
@@ -39,63 +55,94 @@ struct PlaybackPlanner {
             .replacingOccurrences(of: ";", with: "\\;")
     }
 
-    private func directPlan(media: MediaFile, audio: AudioTrack?, subtitle: SubtitleTrack?) -> PlaybackPlan? {
+    /// Chaîne standard HDR → SDR (PQ/HLG vers BT.709).
+    static let tonemapFilter = "zscale=t=linear:npl=100,format=gbrpf32le," +
+        "zscale=p=bt709,tonemap=tonemap=hable:desat=0," +
+        "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+
+    private func videoSupported(_ media: MediaFile, capabilities: DeviceCapabilities?) -> Bool {
+        if let capabilities {
+            return capabilities.supportsVideo(codec: media.videoCodec, height: media.height)
+        }
+        return media.videoCodec == "h264"
+    }
+
+    private func directPlan(media: MediaFile, audio: AudioTrack?, subtitle: SubtitleTrack?,
+                            capabilities: DeviceCapabilities?) -> PlaybackPlan? {
         guard subtitle == nil,
+              !media.isHDR,
               let audio,
               let firstAudio = media.audioTracks.first,
               audio.id == firstAudio.id
         else { return nil }
 
         let ext = media.url.pathExtension.lowercased()
+        let mime = Self.mime(forExtension: ext)
+        guard mime != "application/octet-stream" else { return nil }
+
+        if let capabilities {
+            guard capabilities.supports(mime: mime, video: media.videoCodec,
+                                        audio: audio.codec, height: media.height)
+            else { return nil }
+            return .direct(fileURL: media.url, mime: mime)
+        }
+        // Sans capacités annoncées : règles conservatrices validées sur la TV de test.
         switch ext {
         case "mkv":
             guard media.videoCodec == "h264",
                   ["ac3", "aac", "mp3"].contains(audio.codec)
             else { return nil }
-            return .direct(fileURL: media.url, mime: "video/x-matroska")
         case "mp4", "m4v":
             guard media.videoCodec == "h264",
                   ["aac", "ac3", "mp3"].contains(audio.codec)
             else { return nil }
-            return .direct(fileURL: media.url, mime: "video/mp4")
         default:
             return nil
         }
+        return .direct(fileURL: media.url, mime: mime)
     }
 
-    private func ffmpegPlan(media: MediaFile, audio: AudioTrack?, subtitle: SubtitleTrack?) -> PlaybackPlan {
+    private func ffmpegPlan(media: MediaFile, audio: AudioTrack?, subtitle: SubtitleTrack?,
+                            capabilities: DeviceCapabilities?) -> PlaybackPlan {
         var args = ["-hide_banner", "-loglevel", "warning", "-i", media.url.path]
         // Copier un codec que la TV ne lit pas donnerait un écran noir.
-        let reencode = subtitle != nil || media.videoCodec != "h264"
+        let reencode = subtitle != nil || media.isHDR || !videoSupported(media, capabilities: capabilities)
         let scale = reencode && media.height > 1080
 
         if let subtitle {
             if let external = subtitle.externalURL {
                 // Déjà converti en ASS UTF-8 par ExternalSubtitle.normalize.
                 var filters: [String] = []
+                if media.isHDR { filters.append(Self.tonemapFilter) }
                 if scale { filters.append("scale=-2:1080") }
                 filters.append("subtitles=\(Self.escapeFilterPath(external.path))")
                 args += ["-vf", filters.joined(separator: ","), "-map", "0:v:0"]
             } else if subtitle.isBitmap {
+                var base: [String] = []
+                if media.isHDR { base.append(Self.tonemapFilter) }
+                if scale { base.append("scale=-2:1080") }
                 let graph: String
-                if scale {
-                    graph = "[0:v:0]scale=-2:1080[base];[0:\(subtitle.id)]scale=-2:1080[sub];" +
-                        "[base][sub]overlay[v]"
-                } else {
+                if base.isEmpty {
                     graph = "[0:v:0][0:\(subtitle.id)]overlay[v]"
+                } else {
+                    graph = "[0:v:0]\(base.joined(separator: ","))[base];" +
+                        "[0:\(subtitle.id)]scale=-2:1080[sub];[base][sub]overlay[v]"
                 }
                 args += ["-filter_complex", graph, "-map", "[v]"]
             } else {
                 var filters: [String] = []
+                if media.isHDR { filters.append(Self.tonemapFilter) }
                 if scale { filters.append("scale=-2:1080") }
                 // si= attend l'index parmi les sous-titres, pas l'index global du flux.
                 let ordinal = media.subtitleTracks.firstIndex { $0.id == subtitle.id } ?? 0
                 filters.append("subtitles=\(Self.escapeFilterPath(media.url.path)):si=\(ordinal)")
                 args += ["-vf", filters.joined(separator: ","), "-map", "0:v:0"]
             }
-        } else if scale {
-            args += ["-vf", "scale=-2:1080", "-map", "0:v:0"]
         } else {
+            var filters: [String] = []
+            if media.isHDR { filters.append(Self.tonemapFilter) }
+            if scale { filters.append("scale=-2:1080") }
+            if !filters.isEmpty { args += ["-vf", filters.joined(separator: ",")] }
             args += ["-map", "0:v:0"]
         }
 
@@ -111,5 +158,27 @@ struct PlaybackPlanner {
 
         args += ["-f", "mpegts", "pipe:1"]
         return .ffmpeg(arguments: args, mime: "video/MP2T")
+    }
+
+    private func directReason(media: MediaFile, audio: AudioTrack?) -> String {
+        let container = media.url.pathExtension.uppercased()
+        let audioLabel = audio.map { " + \($0.codec.uppercased())" } ?? ""
+        return "Lecture directe — \(container) \(media.videoCodec.uppercased())\(audioLabel), lue telle quelle par la TV."
+    }
+
+    private func transcodeReason(media: MediaFile, audio: AudioTrack?, subtitle: SubtitleTrack?,
+                                 capabilities: DeviceCapabilities?) -> String {
+        var reasons: [String] = []
+        if media.isHDR { reasons.append("HDR converti en SDR") }
+        if subtitle != nil { reasons.append("sous-titre incrusté") }
+        if !videoSupported(media, capabilities: capabilities) {
+            reasons.append("\(media.videoCodec.uppercased()) non pris en charge par la TV")
+        }
+        if let audio, let first = media.audioTracks.first, audio.id != first.id {
+            reasons.append("piste audio \(audio.codec.uppercased()) choisie")
+        }
+        if media.height > 1080 { reasons.append("réduit en 1080p") }
+        if reasons.isEmpty { reasons.append("format non lisible en direct") }
+        return "Conversion — " + reasons.joined(separator: " · ") + "."
     }
 }

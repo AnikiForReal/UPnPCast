@@ -79,6 +79,21 @@ l'autorisation « réseau local » (nécessaire pour découvrir la TV et lui ser
 4. Choisir la piste audio et, si besoin, une piste de sous-titres.
 5. Cliquer « Caster ». « Arrêter » coupe la lecture et le serveur local.
 
+Pendant la lecture : **Pause/Reprendre**, **volume** (si la TV expose
+`RenderingControl`), barre de progression. La TV et les langues choisies sont
+mémorisées, et la lecture reprend à l'endroit où vous l'avez quittée (à partir de 30 s).
+
+L'application indique sous le résumé du fichier pourquoi elle choisit la lecture directe
+ou la conversion (« HEVC non pris en charge », « sous-titre incrusté », « HDR converti en
+SDR »…).
+
+### Avancer et reculer pendant une conversion
+
+Un flux converti à la volée est séquentiel : la TV ne peut pas s'y déplacer. La case
+**« Convertir d'abord »** convertit le fichier entier dans un temporaire (avec un
+pourcentage), puis le sert comme un fichier normal : l'avance/retour fonctionne, au prix
+d'une attente avant le début de la lecture.
+
 ### Sous-titres externes
 
 Le bouton **+** à côté du sélecteur de sous-titres ajoute un sous-titre qui n'est pas
@@ -96,19 +111,28 @@ Les sous-titres externes sont oubliés quand on charge une autre vidéo.
 
 ## Fonctionnement
 
-- **Lecture directe** quand c'est possible : MKV ou MP4/M4V en H.264 avec audio
-  AC3/AAC/MP3, première piste audio, sans sous-titre. Le fichier est servi tel quel
-  en HTTP avec support des requêtes `Range`.
+- **Lecture directe** quand la TV l'annonce : l'application interroge
+  `ConnectionManager/GetProtocolInfo` et compare le conteneur, les codecs et la
+  définition aux profils DLNA du téléviseur. À défaut d'information, elle retombe sur
+  des règles conservatrices (MKV ou MP4/M4V en H.264 avec AC3/AAC/MP3, première piste
+  audio, sans sous-titre). Le fichier est servi tel quel en HTTP avec support des
+  requêtes `Range`.
 - **Conversion à la volée** sinon : ffmpeg produit un flux MPEG-TS (H.264 + AAC 256 kb/s)
-  servi par le serveur local. La vidéo est copiée si elle est déjà en H.264, sinon
-  réencodée en `libx264 -preset veryfast`, avec passage en 1080p si la source est plus grande.
+  servi par le serveur local. La vidéo est copiée si elle est déjà dans un codec que la
+  TV lit, sinon réencodée en `libx264 -preset veryfast`, avec passage en 1080p si la
+  source est plus grande.
+- **HDR** (PQ ou HLG) : converti en SDR BT.709 (`zscale` + `tonemap`) pour éviter les
+  couleurs délavées sur une TV SDR.
 - Sous-titres texte : incrustés via le filtre `subtitles` (libass).
 - Sous-titres bitmap (PGS, VobSub) : incrustés via `overlay`.
+- Un garde-fou échoue au bout de 30 s si la TV ne demande jamais le flux, avec un
+  message explicite au lieu de « Préparation… » sans fin.
 
 ## Limites de la v1
 
-- Pas d'avance/retour pendant une conversion (le flux est séquentiel).
-- 4K/HDR : meilleur effort, la conversion réduit à 1080p et ne mappe pas le HDR.
+- Avance/retour impossible sur un flux converti à la volée ; cocher « Convertir d'abord »
+  (attente avant lecture) ou lire en direct.
+- 4K : réduit à 1080p lors d'une conversion.
 - Une seule TV à la fois, pas de file d'attente.
 - Les pistes de sous-titres non reconnues (exotiques) sont désactivées dans l'interface.
 - Sous-titres externes : formats texte seulement (SRT, ASS, SSA, VTT), pas les formats

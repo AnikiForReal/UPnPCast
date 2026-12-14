@@ -4,7 +4,7 @@ import Darwin
 @MainActor
 final class CastViewModel: ObservableObject {
     enum Status: Equatable {
-        case idle, probing, ready, starting, casting, downloading
+        case idle, probing, ready, starting, casting, downloading, converting
         case failed(String)
     }
 
@@ -17,14 +17,27 @@ final class CastViewModel: ObservableObject {
     @Published private(set) var isScanning = false
     @Published private(set) var externalSubtitles: [SubtitleTrack] = []
     @Published var subtitleOffset: Double = 0
+    @Published private(set) var isPaused = false
+    @Published private(set) var position: Double = 0
+    @Published private(set) var duration: Double = 0
+    @Published private(set) var volume: Double = 50
+    @Published private(set) var notice: String?
+    @Published private(set) var conversionProgress: Double = 0
+    /// Convertir dans un fichier avant lecture : seule façon d'avancer/reculer ensuite.
+    @Published var prepareForSeek = false
 
     private var tools: FFmpegTools?
     private let server = LocalHTTPServer()
     private var ffmpeg: FFmpegProcess?
     private var transport: AVTransport?
+    private var renderingControl: RenderingControl?
     private var pollTask: Task<Void, Never>?
     private var commandTask: Task<Void, Never>?
+    private var watchdogTask: Task<Void, Never>?
+    private var volumeTask: Task<Void, Never>?
     private var lastFFmpegLog = ""
+    private var clientConnected = false
+    private var convertedFile: URL?
     // Incrémenté à chaque cast/arrêt : invalide les tâches en vol.
     private var generation = 0
     private var externalSources: [Int: (source: URL, encoding: String)] = [:]
@@ -36,15 +49,25 @@ final class CastViewModel: ObservableObject {
         return directory
     }()
 
+    init() {
+        server.onClientConnected = { [weak self] in
+            Task { @MainActor in self?.clientConnected = true }
+        }
+    }
+
     var isCasting: Bool {
         switch status {
-        case .starting, .casting: return true
+        case .starting, .casting, .converting: return true
         default: return false
         }
     }
 
     var canCast: Bool {
         media != nil && selectedDevice != nil && !isCasting
+    }
+
+    var hasVolumeControl: Bool {
+        selectedDevice?.renderingControlURL != nil
     }
 
     var availableSubtitles: [SubtitleTrack] {
@@ -57,6 +80,23 @@ final class CastViewModel: ObservableObject {
 
     var selectedSubtitleIsExternal: Bool {
         selectedSubtitle?.isExternal ?? false
+    }
+
+    var explanation: String {
+        guard let media else { return "" }
+        return PlaybackPlanner().decide(
+            media: media, audio: selectedAudio, subtitle: selectedSubtitle,
+            capabilities: selectedDevice?.capabilities).reason
+    }
+
+    var needsConversion: Bool {
+        guard let media else { return false }
+        if case .ffmpeg = PlaybackPlanner().decide(
+            media: media, audio: selectedAudio, subtitle: selectedSubtitle,
+            capabilities: selectedDevice?.capabilities).plan {
+            return true
+        }
+        return false
     }
 
     private var selectedDevice: UPnPDevice? {
@@ -91,11 +131,13 @@ final class CastViewModel: ObservableObject {
                     guard let self, self.generation == gen else { return }
                     self.tools = tools
                     self.media = media
-                    self.selectedAudioID = media.audioTracks.first?.id
-                    self.selectedSubtitleID = nil
+                    self.selectedAudioID = Self.preferredAudio(in: media)
+                    self.selectedSubtitleID = Self.preferredSubtitle(in: media, tools: tools)
                     self.externalSubtitles = []
                     self.externalSources = [:]
                     self.subtitleOffset = 0
+                    self.position = 0
+                    self.duration = media.duration
                     self.status = .ready
                 }
             } catch {
@@ -106,9 +148,38 @@ final class CastViewModel: ObservableObject {
         }
     }
 
+    private static func preferredAudio(in media: MediaFile) -> Int? {
+        if let language = Preferences.audioLanguage,
+           let match = media.audioTracks.first(where: { $0.language == language }) {
+            return match.id
+        }
+        return media.audioTracks.first?.id
+    }
+
+    private static func preferredSubtitle(in media: MediaFile, tools: FFmpegTools) -> Int? {
+        guard let language = Preferences.subtitleLanguage, !language.isEmpty else { return nil }
+        return media.subtitleTracks.first {
+            $0.language == language && $0.isSupported
+                && ($0.isBitmap || tools.supportsTextSubtitles)
+        }?.id
+    }
+
+    func selectDevice(id: String?) {
+        selectedDeviceID = id
+        if let id { Preferences.deviceUUID = id }
+    }
+
+    func selectAudio(id: Int?) {
+        selectedAudioID = id
+        if let language = selectedAudio?.language, !language.isEmpty {
+            Preferences.audioLanguage = language
+        }
+    }
+
     func selectSubtitle(id: Int?) {
         guard let id else {
             selectedSubtitleID = nil
+            Preferences.subtitleLanguage = ""
             return
         }
         if externalSubtitles.contains(where: { $0.id == id }) {
@@ -120,6 +191,7 @@ final class CastViewModel: ObservableObject {
         else { return }
         if !track.isBitmap && !(tools?.supportsTextSubtitles ?? false) { return }
         selectedSubtitleID = id
+        Preferences.subtitleLanguage = track.language
     }
 
     func addExternalSubtitle(fileURL: URL) {
@@ -204,7 +276,12 @@ final class CastViewModel: ObservableObject {
             await MainActor.run {
                 guard let self else { return }
                 self.devices = sorted
-                if self.selectedDeviceID == nil { self.selectedDeviceID = sorted.first?.uuid }
+                if let saved = Preferences.deviceUUID,
+                   sorted.contains(where: { $0.uuid == saved }) {
+                    self.selectedDeviceID = saved
+                } else if !sorted.contains(where: { $0.uuid == self.selectedDeviceID }) {
+                    self.selectedDeviceID = sorted.first?.uuid
+                }
                 self.isScanning = false
             }
         }
@@ -230,76 +307,57 @@ final class CastViewModel: ObservableObject {
             }
         }
 
+        let decision = PlaybackPlanner().decide(
+            media: media, audio: selectedAudio, subtitle: subtitle,
+            capabilities: device.capabilities)
         status = .starting
         generation += 1
         let gen = generation
+        clientConnected = false
         lastFFmpegLog = ""
-        let plan = PlaybackPlanner().plan(
-            media: media, audio: selectedAudio, subtitle: subtitle)
+        conversionProgress = 0
+        notice = nil
+        isPaused = false
+        position = 0
+        duration = media.duration
+        renderingControl = device.renderingControlURL != nil ? RenderingControl(device: device) : nil
+        let resume = Preferences.resumePosition(for: media)
+
         do {
-            let mime: String
-            let announcedSize: Int64?
-            switch plan {
+            switch decision.plan {
             case .direct(let url, let directMime):
                 server.source = .file(url, mime: directMime)
-                mime = directMime
-                announcedSize = media.size
+                try startServerAndPlay(device: device, media: media, mime: directMime,
+                                       size: media.size, gen: gen, resume: resume, seekable: true)
             case .ffmpeg(let arguments, let streamMime):
-                let process = FFmpegProcess()
-                process.onLog = { [weak self] text in
-                    let line = text.split(separator: "\n").last.map(String.init) ?? ""
-                    guard !line.isEmpty else { return }
-                    Task { @MainActor in self?.lastFFmpegLog = line }
-                }
-                process.onExit = { [weak self] code in
-                    Task { @MainActor in
-                        guard let self, self.isCasting else { return }
-                        if code == 0 {
-                            self.stop()   // fin normale du flux
-                        } else {
-                            let detail = self.lastFFmpegLog.isEmpty ? "" : " — \(self.lastFFmpegLog)"
-                            self.fail("ffmpeg s'est arrêté (code \(code))\(detail).")
+                if prepareForSeek {
+                    convert(arguments: arguments, mime: streamMime, media: media,
+                            device: device, gen: gen, resume: resume)
+                } else {
+                    let process = FFmpegProcess()
+                    process.onLog = { [weak self] text in
+                        let line = text.split(separator: "\n").last.map(String.init) ?? ""
+                        guard !line.isEmpty else { return }
+                        Task { @MainActor in self?.lastFFmpegLog = line }
+                    }
+                    process.onExit = { [weak self] code in
+                        Task { @MainActor in
+                            guard let self, self.generation == gen else { return }
+                            if code == 0 && self.clientConnected {
+                                self.stop()   // fin normale du flux
+                            } else if code == 0 {
+                                self.fail("ffmpeg a terminé sans que la TV demande le flux.")
+                            } else {
+                                let detail = self.lastFFmpegLog.isEmpty ? "" : " — \(self.lastFFmpegLog)"
+                                self.fail("ffmpeg s'est arrêté (code \(code))\(detail).")
+                            }
                         }
                     }
-                }
-                let handle = try process.start(executable: tools.ffmpeg, arguments: arguments)
-                ffmpeg = process
-                server.source = .stream(handle, mime: streamMime)
-                mime = streamMime
-                announcedSize = nil
-            }
-            try server.start()
-
-            guard let ip = Self.localIP(towards: device.ip) else {
-                fail("Impossible de trouver l'adresse réseau locale pour joindre la TV.")
-                return
-            }
-            let ext = mime == "video/x-matroska" ? "mkv" : (mime == "video/mp4" ? "mp4" : "ts")
-            let url = "http://\(ip):\(server.port)/stream.\(ext)"
-            let transport = AVTransport(device: device)
-            self.transport = transport
-            let metadata = DIDL.metadata(
-                title: media.url.deletingPathExtension().lastPathComponent,
-                url: url,
-                mime: mime,
-                size: announcedSize,
-                duration: Self.durationString(media.duration),
-                audioCodec: selectedAudio?.codec)
-
-            enqueueTransport {
-                do {
-                    try await transport.setURI(url: url, metadata: metadata)
-                    try await transport.play()
-                    await MainActor.run {
-                        guard self.generation == gen else { return }
-                        self.status = .casting
-                        self.startPolling(transport: transport, generation: gen)
-                    }
-                } catch {
-                    await MainActor.run {
-                        guard self.generation == gen else { return }
-                        self.fail(error.localizedDescription)
-                    }
+                    let handle = try process.start(executable: tools.ffmpeg, arguments: arguments)
+                    ffmpeg = process
+                    server.source = .stream(handle, mime: streamMime)
+                    try startServerAndPlay(device: device, media: media, mime: streamMime,
+                                           size: nil, gen: gen, resume: 0, seekable: false)
                 }
             }
         } catch {
@@ -307,10 +365,158 @@ final class CastViewModel: ObservableObject {
         }
     }
 
+    private func startServerAndPlay(device: UPnPDevice, media: MediaFile, mime: String,
+                                    size: Int64?, gen: Int, resume: Double,
+                                    seekable: Bool) throws {
+        try server.start()
+        guard let ip = Self.localIP(towards: device.ip) else {
+            throw CastError.noLocalIP
+        }
+        let ext = mime == "video/x-matroska" ? "mkv" : (mime == "video/mp4" ? "mp4" : "ts")
+        let url = "http://\(ip):\(server.port)/stream.\(ext)"
+        let transport = AVTransport(device: device)
+        self.transport = transport
+        let metadata = DIDL.metadata(
+            title: media.url.deletingPathExtension().lastPathComponent,
+            url: url,
+            mime: mime,
+            size: size,
+            duration: AVTransport.timeString(media.duration),
+            audioCodec: selectedAudio?.codec)
+        let renderingControl = self.renderingControl
+        startWatchdog(generation: gen)
+
+        enqueueTransport {
+            do {
+                try await transport.setURI(url: url, metadata: metadata)
+                try await transport.play()
+                if seekable, resume > 30 {
+                    // Laisse à la TV le temps de démarrer avant de la déplacer.
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    do {
+                        try await transport.seek(to: resume)
+                    } catch {
+                        // Certaines TV refusent un Seek trop tôt après le Play.
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        try? await transport.seek(to: resume)
+                    }
+                }
+                let volume = try? await renderingControl?.volume()
+                await MainActor.run {
+                    guard self.generation == gen else { return }
+                    self.status = .casting
+                    if let volume { self.volume = Double(volume) }
+                    self.startPolling(transport: transport, generation: gen)
+                }
+            } catch {
+                await MainActor.run {
+                    guard self.generation == gen else { return }
+                    self.fail(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    /// Conversion complète dans un fichier temporaire : la TV peut ensuite avancer/reculer.
+    private func convert(arguments: [String], mime: String, media: MediaFile,
+                         device: UPnPDevice, gen: Int, resume: Double) {
+        guard let tools else { return }
+        status = .converting
+        let output = FileManager.default.temporaryDirectory
+            .appendingPathComponent("UPnPCast-\(UUID().uuidString).ts")
+        convertedFile = output
+        var args = arguments
+        if let index = args.lastIndex(of: "pipe:1") { args[index] = output.path }
+        args.insert(contentsOf: ["-progress", "pipe:2", "-nostats"], at: 0)
+
+        let process = FFmpegProcess()
+        let total = max(media.duration, 1)
+        process.onLog = { [weak self] text in
+            if let micros = Self.progressMicros(text) {
+                let progress = min(1, micros / 1_000_000 / total)
+                Task { @MainActor in self?.conversionProgress = progress }
+                return
+            }
+            let line = text.split(separator: "\n").last.map(String.init) ?? ""
+            guard !line.isEmpty else { return }
+            Task { @MainActor in self?.lastFFmpegLog = line }
+        }
+        process.onExit = { [weak self] code in
+            Task { @MainActor in
+                guard let self, self.generation == gen else { return }
+                guard code == 0, FileManager.default.fileExists(atPath: output.path) else {
+                    let detail = self.lastFFmpegLog.isEmpty ? "" : " — \(self.lastFFmpegLog)"
+                    self.fail("Conversion impossible (code \(code))\(detail).")
+                    return
+                }
+                self.conversionProgress = 1
+                let size = (try? FileManager.default
+                    .attributesOfItem(atPath: output.path)[.size] as? Int64) ?? 0
+                do {
+                    self.server.source = .file(output, mime: mime)
+                    try self.startServerAndPlay(device: device, media: media, mime: mime,
+                                                size: size, gen: gen, resume: resume,
+                                                seekable: true)
+                } catch {
+                    self.fail(error.localizedDescription)
+                }
+            }
+        }
+        do {
+            _ = try process.start(executable: tools.ffmpeg, arguments: args)
+            ffmpeg = process
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    func togglePause() {
+        guard status == .casting, let transport else { return }
+        let pausing = !isPaused
+        let gen = generation
+        enqueueTransport {
+            do {
+                if pausing {
+                    try await transport.pause()
+                } else {
+                    try await transport.play()
+                }
+                await MainActor.run {
+                    guard self.generation == gen else { return }
+                    self.isPaused = pausing
+                    self.notice = nil
+                }
+            } catch {
+                await MainActor.run {
+                    guard self.generation == gen else { return }
+                    self.notice = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func setVolume(_ value: Double) {
+        volume = value
+        volumeTask?.cancel()
+        guard let renderingControl else { return }
+        let target = Int(value.rounded())
+        volumeTask = Task {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            try? await renderingControl.setVolume(target)
+        }
+    }
+
     func stop() {
         generation += 1
         pollTask?.cancel()
         pollTask = nil
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        volumeTask?.cancel()
+        if let media, position > 0 {
+            Preferences.setResumePosition(position, for: media)
+        }
         if let transport {
             enqueueTransport { try? await transport.stop() }
         }
@@ -319,6 +525,9 @@ final class CastViewModel: ObservableObject {
         server.source = nil
         ffmpeg?.stop()
         ffmpeg = nil
+        removeConvertedFile()
+        isPaused = false
+        position = 0
         status = media != nil ? .ready : .idle
     }
 
@@ -341,6 +550,12 @@ final class CastViewModel: ObservableObject {
         generation += 1
         pollTask?.cancel()
         pollTask = nil
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        volumeTask?.cancel()
+        if let media, position > 0 {
+            Preferences.setResumePosition(position, for: media)
+        }
         if let transport {
             enqueueTransport { try? await transport.stop() }
         }
@@ -349,7 +564,26 @@ final class CastViewModel: ObservableObject {
         server.source = nil
         ffmpeg?.stop()
         ffmpeg = nil
+        removeConvertedFile()
+        isPaused = false
         status = .failed(message)
+    }
+
+    private func removeConvertedFile() {
+        if let convertedFile {
+            try? FileManager.default.removeItem(at: convertedFile)
+        }
+        convertedFile = nil
+    }
+
+    /// La TV doit demander le flux rapidement, sinon c'est qu'elle a ignoré le cast.
+    private func startWatchdog(generation gen: Int) {
+        watchdogTask?.cancel()
+        watchdogTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            guard let self, self.generation == gen, !self.clientConnected else { return }
+            self.fail("La TV n'a pas demandé le flux. Vérifie qu'elle est allumée et sur le même réseau.")
+        }
     }
 
     private func startPolling(transport: AVTransport, generation gen: Int) {
@@ -357,16 +591,34 @@ final class CastViewModel: ObservableObject {
         pollTask = Task { [weak self] in
             var sawPlaying = false
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
                 guard let self, self.generation == gen else { return }
                 let state = (try? await transport.transportState()) ?? "?"
-                if state == "PLAYING" { sawPlaying = true }
+                if state == "PLAYING" {
+                    sawPlaying = true
+                    self.isPaused = false
+                } else if state == "PAUSED_PLAYBACK" {
+                    self.isPaused = true
+                }
                 if sawPlaying && (state == "STOPPED" || state == "NO_MEDIA_PRESENT") {
                     self.stop()
                     return
                 }
+                if let info = try? await transport.position() {
+                    self.position = info.elapsed
+                    if info.duration > 0 { self.duration = info.duration }
+                    if let media = self.media {
+                        Preferences.setResumePosition(info.elapsed, for: media)
+                    }
+                }
             }
         }
+    }
+
+    static func progressMicros(_ text: String) -> Double? {
+        guard let range = text.range(of: #"out_time_us=\d+"#, options: .regularExpression)
+        else { return nil }
+        return Double(text[range].dropFirst("out_time_us=".count))
     }
 
     private static func localIP(towards host: String) -> String? {
@@ -394,9 +646,11 @@ final class CastViewModel: ObservableObject {
         let ip = String(cString: inet_ntoa(local.sin_addr))
         return ip == "0.0.0.0" ? nil : ip
     }
+}
 
-    private static func durationString(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
-        return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+enum CastError: LocalizedError {
+    case noLocalIP
+    var errorDescription: String? {
+        "Impossible de trouver l'adresse réseau locale pour joindre la TV."
     }
 }

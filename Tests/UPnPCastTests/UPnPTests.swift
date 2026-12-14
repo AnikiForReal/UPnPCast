@@ -29,7 +29,7 @@ final class UPnPTests: XCTestCase {
         """
         let parsed = DeviceDescription.parse(xml: xml, location: URL(string: "http://192.168.49.1:49153/nmrDescription.xml")!)
         XCTAssertEqual(parsed?.name, "PhilipsTv")
-        XCTAssertEqual(parsed?.controlURL?.absoluteString, "http://192.168.49.1:49153/upnp/control/AVTransport1")
+        XCTAssertEqual(parsed?.avTransport?.url.absoluteString, "http://192.168.49.1:49153/upnp/control/AVTransport1")
     }
 
     func testDIDLEscapesTitleAndContainsSize() {
@@ -59,7 +59,7 @@ final class UPnPTests: XCTestCase {
         let parsed = DeviceDescription.parse(
             xml: xml, location: URL(string: "http://192.168.49.1:49153/dmr/desc.xml")!)
         XCTAssertEqual(parsed?.name, "Salon & Cuisine")
-        XCTAssertEqual(parsed?.controlURL?.absoluteString,
+        XCTAssertEqual(parsed?.avTransport?.url.absoluteString,
                        "http://192.168.49.1:49153/dmr/control/AVTransport")
     }
 
@@ -70,5 +70,22 @@ final class UPnPTests: XCTestCase {
         XCTAssertTrue(env.contains("<u:Play"))
         XCTAssertTrue(env.contains("<Speed>1</Speed>"))
         XCTAssertTrue(env.contains("AVTransport:3"))
+        XCTAssertTrue(env.contains("<InstanceID>0</InstanceID>"))
+    }
+
+    func testConnectionManagerEnvelopeHasNoInstanceID() {
+        let env = SOAP.envelope(action: "GetProtocolInfo",
+                                serviceType: "urn:schemas-upnp-org:service:ConnectionManager:3",
+                                body: "", instanceID: false)
+        XCTAssertTrue(env.contains("<u:GetProtocolInfo"))
+        XCTAssertFalse(env.contains("InstanceID"))
+    }
+
+    func testParsesPositionTime() {
+        XCTAssertEqual(AVTransport.seconds(from: "00:07:33"), 453)
+        XCTAssertEqual(AVTransport.seconds(from: "0:00:01.500"), 1.5, accuracy: 0.001)
+        XCTAssertEqual(AVTransport.seconds(from: "NOT_IMPLEMENTED"), 0)
+        XCTAssertEqual(AVTransport.seconds(from: nil), 0)
+        XCTAssertEqual(AVTransport.timeString(453), "0:07:33")
     }
 }

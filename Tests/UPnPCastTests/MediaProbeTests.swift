@@ -27,8 +27,7 @@ final class MediaProbeTests: XCTestCase {
         XCTAssertTrue(media.subtitleTracks[2].displayName.contains("non supporté"))
     }
 
-    func testMissingDurationDefaultsToZero() throws {
-        let data = Data(#"{"streams":[{"index":0,"codec_name":"h264","codec_type":"video","width":1,"height":1}],"format":{}}"#.utf8)
+    func testMissingDurationDefaultsToZero() throws {        let data = Data(#"{"streams":[{"index":0,"codec_name":"h264","codec_type":"video","width":1,"height":1}],"format":{}}"#.utf8)
         XCTAssertEqual(try MediaProbe.parse(json: data, url: URL(fileURLWithPath: "/tmp/a.mkv")).duration, 0)
     }
 
@@ -41,5 +40,13 @@ final class MediaProbeTests: XCTestCase {
 
     func testDetectReturnsNilWithEmptySearchPaths() {
         XCTAssertNil(FFmpegTools.detect(searchPaths: []))
+    }
+
+    func testDetectsHDRFromTransfer() throws {
+        let hdr = Data(#"{"streams":[{"index":0,"codec_name":"hevc","codec_type":"video","width":3840,"height":2160,"color_transfer":"smpte2084"}],"format":{}}"#.utf8)
+        XCTAssertTrue(try MediaProbe.parse(json: hdr, url: URL(fileURLWithPath: "/tmp/a.mkv")).isHDR)
+
+        let sdr = Data(#"{"streams":[{"index":0,"codec_name":"h264","codec_type":"video","width":1920,"height":1080,"color_transfer":"bt709"}],"format":{}}"#.utf8)
+        XCTAssertFalse(try MediaProbe.parse(json: sdr, url: URL(fileURLWithPath: "/tmp/a.mkv")).isHDR)
     }
 }

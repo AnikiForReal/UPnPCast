@@ -103,8 +103,7 @@ final class LocalHTTPServerTests: XCTestCase {
         close(fd)
     }
 
-    func testServerSurvivesClientDisconnect() throws {
-        let bytes = [UInt8](repeating: 7, count: 2_000_000)
+    func testServerSurvivesClientDisconnect() throws {        let bytes = [UInt8](repeating: 7, count: 2_000_000)
         let server = LocalHTTPServer()
         server.source = .file(try makeFile(bytes: bytes), mime: "video/x-matroska")
         try server.start()
@@ -127,5 +126,17 @@ final class LocalHTTPServerTests: XCTestCase {
         let response = try get(URL(string: "http://127.0.0.1:\(server.port)/sample")!)
         XCTAssertEqual(response.0, 200)
         XCTAssertEqual(response.2.count, bytes.count)
+    }
+
+    func testClientConnectionCallback() throws {
+        let server = LocalHTTPServer()
+        server.source = .file(try makeFile(bytes: [1, 2, 3]), mime: "video/mp4")
+        let connected = expectation(description: "client connecté")
+        server.onClientConnected = { connected.fulfill() }
+        try server.start()
+        defer { server.stop() }
+
+        _ = try get(URL(string: "http://127.0.0.1:\(server.port)/x")!)
+        wait(for: [connected], timeout: 2)
     }
 }

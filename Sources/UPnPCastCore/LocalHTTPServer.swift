@@ -18,6 +18,8 @@ final class LocalHTTPServer {
 
     private(set) var port: UInt16 = 0
     var onLog: ((String) -> Void)?
+    /// Appelé dès qu'un client demande le flux (la TV a bien suivi le cast).
+    var onClientConnected: (() -> Void)?
 
     private var running: Bool {
         lock.lock()
@@ -127,6 +129,8 @@ final class LocalHTTPServer {
         lock.lock()
         let source = _source
         lock.unlock()
+
+        onClientConnected?()
 
         switch source {
         case .file(let url, let mime):
