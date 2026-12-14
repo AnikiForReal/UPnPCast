@@ -70,3 +70,7 @@ swift test
 Les tests couvrent l'analyse ffprobe, le choix du mode de lecture, le serveur HTTP
 (requêtes `Range`, flux, déconnexion client) et l'analyse des réponses SSDP/SOAP.
 Aucun test ne contacte de téléviseur.
+
+## Licence
+
+MIT — voir [LICENSE](LICENSE).
