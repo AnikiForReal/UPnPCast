@@ -89,10 +89,14 @@ SDR »…).
 
 ### Avancer et reculer pendant une conversion
 
-Un flux converti à la volée est séquentiel : la TV ne peut pas s'y déplacer. La case
-**« Convertir d'abord »** convertit le fichier entier dans un temporaire (avec un
-pourcentage), puis le sert comme un fichier normal : l'avance/retour fonctionne, au prix
-d'une attente avant le début de la lecture.
+Pendant une conversion à la volée, un saut (**+10 s**) relance ffmpeg à la position
+demandée et recaste le flux : la TV recharge la vidéo (brève interruption), puis reprend
+à l'endroit voulu. L'application affiche l'heure réelle du film ; l'horloge de la TV, elle,
+repart de 0 pour le reste du flux.
+
+La case **« Convertir d'abord »** évite ces rechargements : elle convertit le fichier
+entier dans un temporaire (avec un pourcentage), puis le sert comme un fichier normal.
+L'avance/retour y est instantané, au prix d'une attente avant le début de la lecture.
 
 ### Sous-titres externes
 
@@ -133,8 +137,8 @@ Les sous-titres externes sont oubliés quand on charge une autre vidéo.
 
 ## Limites de la v1
 
-- Avance/retour impossible pendant une conversion à la volée (le MP4 n'a pas encore
-  d'index) ; cocher « Convertir d'abord » (attente avant lecture) ou lire en direct.
+- Un saut pendant une conversion à la volée recharge le flux : brève interruption et
+  l'horloge de la TV repart de 0 (l'application affiche l'heure réelle).
 - 4K : réduit à 1080p lors d'une conversion.
 - Une seule TV à la fois, pas de file d'attente.
 - Les pistes de sous-titres non reconnues (exotiques) sont désactivées dans l'interface.

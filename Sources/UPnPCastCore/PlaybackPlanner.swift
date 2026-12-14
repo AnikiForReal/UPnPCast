@@ -20,14 +20,15 @@ struct PlaybackPlanner {
     }
 
     func decide(media: MediaFile, audio: AudioTrack?, subtitle: SubtitleTrack?,
-                capabilities: DeviceCapabilities?) -> PlaybackDecision {
-        if let direct = directPlan(media: media, audio: audio, subtitle: subtitle,
+                capabilities: DeviceCapabilities?, startAt: Double = 0) -> PlaybackDecision {
+        if startAt <= 0,
+           let direct = directPlan(media: media, audio: audio, subtitle: subtitle,
                                    capabilities: capabilities) {
             return PlaybackDecision(plan: direct, reason: directReason(media: media, audio: audio))
         }
         return PlaybackDecision(
             plan: ffmpegPlan(media: media, audio: audio, subtitle: subtitle,
-                             capabilities: capabilities),
+                             capabilities: capabilities, startAt: startAt),
             reason: transcodeReason(media: media, audio: audio, subtitle: subtitle,
                                     capabilities: capabilities))
     }
@@ -104,19 +105,27 @@ struct PlaybackPlanner {
     }
 
     private func ffmpegPlan(media: MediaFile, audio: AudioTrack?, subtitle: SubtitleTrack?,
-                            capabilities: DeviceCapabilities?) -> PlaybackPlan {
-        var args = ["-hide_banner", "-loglevel", "warning", "-i", media.url.path]
+                            capabilities: DeviceCapabilities?, startAt: Double) -> PlaybackPlan {
+        var args = ["-hide_banner", "-loglevel", "warning"]
+        // Reprise en cours de lecture : -ss avant -i saute vite mais remet les
+        // horodatages à 0. Les sous-titres texte, lus par le filtre `subtitles` avec
+        // leurs temps absolus, sont resynchronisés par un double setpts.
+        if startAt > 0 { args += ["-ss", "\(startAt)"] }
+        args += ["-i", media.url.path]
         // Copier un codec que la TV ne lit pas donnerait un écran noir.
         let reencode = subtitle != nil || media.isHDR || !videoSupported(media, capabilities: capabilities)
         let scale = reencode && media.height > 1080
+        let shift = startAt > 0
 
         if let subtitle {
             if let external = subtitle.externalURL {
                 // Déjà converti en ASS UTF-8 par ExternalSubtitle.normalize.
                 var filters: [String] = []
+                if shift { filters.append("setpts=PTS+\(startAt)/TB") }
                 if media.isHDR { filters.append(Self.tonemapFilter) }
                 if scale { filters.append("scale=-2:1080") }
                 filters.append("subtitles=\(Self.escapeFilterPath(external.path))")
+                if shift { filters.append("setpts=PTS-\(startAt)/TB") }
                 args += ["-vf", filters.joined(separator: ","), "-map", "0:v:0"]
             } else if subtitle.isBitmap {
                 var base: [String] = []
@@ -132,11 +141,13 @@ struct PlaybackPlanner {
                 args += ["-filter_complex", graph, "-map", "[v]"]
             } else {
                 var filters: [String] = []
+                if shift { filters.append("setpts=PTS+\(startAt)/TB") }
                 if media.isHDR { filters.append(Self.tonemapFilter) }
                 if scale { filters.append("scale=-2:1080") }
                 // si= attend l'index parmi les sous-titres, pas l'index global du flux.
                 let ordinal = media.subtitleTracks.firstIndex { $0.id == subtitle.id } ?? 0
                 filters.append("subtitles=\(Self.escapeFilterPath(media.url.path)):si=\(ordinal)")
+                if shift { filters.append("setpts=PTS-\(startAt)/TB") }
                 args += ["-vf", filters.joined(separator: ","), "-map", "0:v:0"]
             }
         } else {
@@ -160,15 +171,19 @@ struct PlaybackPlanner {
 
         // MP4 fragmenté : seul conteneur que cette génération de TV accepte en flux,
         // et le seul qui reste lisible quand on ne connaît pas la taille finale.
-        args += ["-movflags", "+frag_keyframe+empty_moov+default_base_moof",
-                 "-f", "mp4", "pipe:1"]
+        args += ["-movflags", "+frag_keyframe+empty_moov+default_base_moof"]
+        // Après un saut en copie de flux, la première image peut être avant la cible.
+        if startAt > 0 { args += ["-avoid_negative_ts", "make_zero"] }
+        args += ["-f", "mp4", "pipe:1"]
         // La TV refuse un flux sans Content-Length : on annonce une borne haute.
+        let remaining = max(media.duration - startAt, 1)
         let estimated: Int64
         if reencode {
             // 6 Mb/s vidéo + 256 kb/s audio, avec une marge : la TV exige une borne haute.
-            estimated = Int64(media.duration * 0.85 * 1_048_576) + 1_048_576
+            estimated = Int64(remaining * 0.85 * 1_048_576) + 1_048_576
         } else {
-            estimated = Int64(Double(media.size) * 1.02) + 1_048_576
+            let fraction = min(1, remaining / max(media.duration, 1))
+            estimated = Int64(Double(media.size) * fraction * 1.02) + 1_048_576
         }
         return .ffmpeg(arguments: args, mime: "video/mp4", estimatedSize: estimated)
     }

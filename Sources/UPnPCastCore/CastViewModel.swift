@@ -42,6 +42,14 @@ final class CastViewModel: ObservableObject {
     private var lastFFmpegLog = ""
     private var clientConnected = false
     private var convertedFile: URL?
+    /// Sous-titre réellement utilisé au lancement (ASS déjà décalé), réutilisé après un saut.
+    private var castSubtitle: SubtitleTrack?
+    /// Position (secondes) où commence le flux en cours : non nul après un saut.
+    private var transcodeOffset: Double = 0
+    /// Identifie le ffmpeg courant : ignore l'onExit d'un processus remplacé.
+    private var transcodeToken = UUID()
+    private var serverStarted = false
+    private var streamCount = 0
     // Incrémenté à chaque cast/arrêt : invalide les tâches en vol.
     private var generation = 0
     private var externalSources: [Int: (source: URL, encoding: String)] = [:]
@@ -74,7 +82,7 @@ final class CastViewModel: ObservableObject {
     }
 
     var canSeek: Bool {
-        status == .casting && isSeekable
+        status == .casting
     }
 
     var hasVolumeControl: Bool {
@@ -321,6 +329,7 @@ final class CastViewModel: ObservableObject {
         let decision = PlaybackPlanner().decide(
             media: media, audio: selectedAudio, subtitle: subtitle,
             capabilities: device.capabilities)
+        castSubtitle = subtitle
         status = .starting
         generation += 1
         let gen = generation
@@ -329,6 +338,7 @@ final class CastViewModel: ObservableObject {
         conversionProgress = 0
         isTranscoding = false
         isSeekable = false
+        transcodeOffset = 0
         notice = nil
         isPaused = false
         position = 0
@@ -349,50 +359,90 @@ final class CastViewModel: ObservableObject {
                     convert(arguments: arguments, mime: streamMime, media: media,
                             device: device, gen: gen, resume: resume, audioCodec: servedAudio)
                 } else {
-                    let output = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("UPnPCast-\(UUID().uuidString).mp4")
-                    convertedFile = output
-                    var args = arguments
-                    if let index = args.lastIndex(of: "pipe:1") { args[index] = output.path }
-                    args.insert(contentsOf: ["-progress", "pipe:2", "-nostats"], at: 0)
-                    let total = max(media.duration, 1)
-                    let process = FFmpegProcess()
-                    process.onLog = { [weak self] text in
-                        if let micros = Self.progressMicros(text) {
-                            let progress = min(1, micros / 1_000_000 / total)
-                            Task { @MainActor in self?.conversionProgress = progress }
-                            return
-                        }
-                        let line = text.split(separator: "\n").last.map(String.init) ?? ""
-                        guard !line.isEmpty else { return }
-                        upnpLog.notice("ffmpeg dit : \(line, privacy: .public)")
-                        Task { @MainActor in self?.lastFFmpegLog = line }
-                    }
-                    process.onExit = { [weak self] code in
-                        Task { @MainActor in
-                            guard let self, self.generation == gen else { return }
-                            self.isTranscoding = false
-                            if code != 0 {
-                                let detail = self.lastFFmpegLog.isEmpty ? "" : " — \(self.lastFFmpegLog)"
-                                self.fail("ffmpeg s'est arrêté (code \(code))\(detail).")
-                            } else {
-                                self.conversionProgress = 1
-                            }
-                            // Succès : le serveur finit de servir le fichier, la TV s'arrête seule.
-                        }
-                    }
-                    _ = try process.start(executable: tools.ffmpeg, arguments: args)
-                    ffmpeg = process
-                    isTranscoding = true
-                    upnpLog.notice("ffmpeg : \(args.joined(separator: " "), privacy: .public)")
-                    server.source = .growingFile(output, mime: streamMime,
-                                                 expectedSize: estimatedSize,
-                                                 isComplete: { !process.isRunning })
-                    try startServerAndPlay(device: device, media: media, mime: streamMime,
-                                           size: estimatedSize, gen: gen, resume: 0, seekable: false,
-                                           audioCodec: servedAudio)
+                    try startStreamingTranscode(arguments: arguments, mime: streamMime,
+                                                estimatedSize: estimatedSize, media: media,
+                                                device: device, gen: gen)
                 }
             }
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    /// Conversion à la volée : ffmpeg écrit un MP4 fragmenté servi au fur et à mesure.
+    private func startStreamingTranscode(arguments: [String], mime: String, estimatedSize: Int64,
+                                         media: MediaFile, device: UPnPDevice, gen: Int) throws {
+        guard let tools else { return }
+        let output = FileManager.default.temporaryDirectory
+            .appendingPathComponent("UPnPCast-\(UUID().uuidString).mp4")
+        convertedFile = output
+        var args = arguments
+        if let index = args.lastIndex(of: "pipe:1") { args[index] = output.path }
+        args.insert(contentsOf: ["-progress", "pipe:2", "-nostats"], at: 0)
+        let total = max(media.duration - transcodeOffset, 1)
+        let token = UUID()
+        transcodeToken = token
+        let process = FFmpegProcess()
+        process.onLog = { [weak self] text in
+            if let micros = Self.progressMicros(text) {
+                let progress = min(1, micros / 1_000_000 / total)
+                Task { @MainActor in self?.conversionProgress = progress }
+                return
+            }
+            let line = text.split(separator: "\n").last.map(String.init) ?? ""
+            guard !line.isEmpty else { return }
+            upnpLog.notice("ffmpeg dit : \(line, privacy: .public)")
+            Task { @MainActor in self?.lastFFmpegLog = line }
+        }
+        process.onExit = { [weak self] code in
+            Task { @MainActor in
+                guard let self, self.generation == gen, self.transcodeToken == token else { return }
+                self.isTranscoding = false
+                if code != 0 {
+                    let detail = self.lastFFmpegLog.isEmpty ? "" : " — \(self.lastFFmpegLog)"
+                    self.fail("ffmpeg s'est arrêté (code \(code))\(detail).")
+                } else {
+                    self.conversionProgress = 1
+                }
+                // Succès : le serveur finit de servir le fichier, la TV s'arrête seule.
+            }
+        }
+        _ = try process.start(executable: tools.ffmpeg, arguments: args)
+        ffmpeg = process
+        isTranscoding = true
+        upnpLog.notice("ffmpeg : \(args.joined(separator: " "), privacy: .public)")
+        server.source = .growingFile(output, mime: mime, expectedSize: estimatedSize,
+                                     isComplete: { !process.isRunning })
+        try startServerAndPlay(device: device, media: media, mime: mime,
+                               size: estimatedSize, gen: gen, resume: 0, seekable: false,
+                               audioCodec: selectedAudio != nil ? "aac" : nil)
+    }
+
+    /// Saut pendant une conversion à la volée : relance ffmpeg à la position demandée
+    /// et recaste le flux. Le flux repart de 0, `transcodeOffset` rétablit l'heure réelle.
+    private func restartTranscode(at target: Double) {
+        guard let media, let device = selectedDevice else { return }
+        // Un flux vide (cible = fin) ferait échouer la TV.
+        let target = min(target, max(media.duration - 1, 0))
+        let decision = PlaybackPlanner().decide(
+            media: media, audio: selectedAudio, subtitle: castSubtitle,
+            capabilities: device.capabilities, startAt: target)
+        guard case .ffmpeg(let arguments, let mime, let estimatedSize) = decision.plan else { return }
+        ffmpeg?.stop()
+        ffmpeg = nil
+        pollTask?.cancel()
+        pollTask = nil
+        removeConvertedFile()
+        transcodeOffset = target
+        position = target
+        lastFFmpegLog = ""
+        conversionProgress = 0
+        notice = nil
+        isPaused = false
+        do {
+            try startStreamingTranscode(arguments: arguments, mime: mime,
+                                        estimatedSize: estimatedSize, media: media,
+                                        device: device, gen: generation)
         } catch {
             fail(error.localizedDescription)
         }
@@ -402,12 +452,17 @@ final class CastViewModel: ObservableObject {
                                     size: Int64?, gen: Int, resume: Double,
                                     seekable: Bool, audioCodec: String?) throws {
         isSeekable = seekable
-        try server.start()
+        if !serverStarted {
+            try server.start()
+            serverStarted = true
+        }
         guard let ip = Self.localIP(towards: device.ip) else {
             throw CastError.noLocalIP
         }
         let ext = mime == "video/x-matroska" ? "mkv" : (mime == "video/mp4" ? "mp4" : "ts")
-        let url = "http://\(ip):\(server.port)/stream.\(ext)"
+        // Chemin unique : la TV ne doit pas réutiliser le flux précédent après un saut.
+        streamCount += 1
+        let url = "http://\(ip):\(server.port)/stream-\(streamCount).\(ext)"
         upnpLog.notice("Cast \(url, privacy: .public) (\(mime, privacy: .public))")
         let transport = AVTransport(device: device)
         self.transport = transport
@@ -416,7 +471,7 @@ final class CastViewModel: ObservableObject {
             url: url,
             mime: mime,
             size: size,
-            duration: AVTransport.timeString(media.duration),
+            duration: AVTransport.timeString(max(media.duration - transcodeOffset, 1)),
             audioCodec: audioCodec)
         let renderingControl = self.renderingControl
         startWatchdog(generation: gen)
@@ -535,12 +590,19 @@ final class CastViewModel: ObservableObject {
     }
 
     func skip(by seconds: Double) {
-        guard canSeek, let transport else { return }
+        guard canSeek else { return }
         let target = min(max(position + seconds, 0), duration > 0 ? duration : .infinity)
+        if !isSeekable {
+            restartTranscode(at: target)
+            return
+        }
+        guard let transport else { return }
         let gen = generation
+        // La TV compte depuis le début du flux servi, pas depuis le début du film.
+        let relative = target - transcodeOffset
         enqueueTransport {
             do {
-                try await transport.seek(to: target)
+                try await transport.seek(to: relative)
                 await MainActor.run {
                     guard self.generation == gen else { return }
                     self.position = target
@@ -582,15 +644,19 @@ final class CastViewModel: ObservableObject {
         }
         transport = nil
         server.stop()
+        serverStarted = false
         server.source = nil
         ffmpeg?.stop()
         ffmpeg = nil
+        transcodeToken = UUID()
         removeConvertedFile()
         isPaused = false
         position = 0
         conversionProgress = 0
         isTranscoding = false
         isSeekable = false
+        transcodeOffset = 0
+        castSubtitle = nil
         status = media != nil ? .ready : .idle
     }
 
@@ -625,13 +691,17 @@ final class CastViewModel: ObservableObject {
         }
         transport = nil
         server.stop()
+        serverStarted = false
         server.source = nil
         ffmpeg?.stop()
         ffmpeg = nil
+        transcodeToken = UUID()
         removeConvertedFile()
         isPaused = false
         isTranscoding = false
         isSeekable = false
+        transcodeOffset = 0
+        castSubtitle = nil
         status = .failed(message)
     }
 
@@ -683,10 +753,12 @@ final class CastViewModel: ObservableObject {
                     stoppedCount = 0
                 }
                 if let info = try? await transport.position() {
-                    self.position = info.elapsed
-                    if info.duration > 0 { self.duration = info.duration }
+                    self.position = self.transcodeOffset + info.elapsed
+                    if info.duration > 0 {
+                        self.duration = self.transcodeOffset + info.duration
+                    }
                     if let media = self.media {
-                        Preferences.setResumePosition(info.elapsed, for: media)
+                        Preferences.setResumePosition(self.position, for: media)
                     }
                 }
             }

@@ -91,4 +91,46 @@ final class PlaybackDecisionTests: XCTestCase {
                                       subtitle: nil, capabilities: nil)
         XCTAssertTrue(decision.reason.contains("Lecture directe"))
     }
+
+    private func longMedia(subtitles: [SubtitleTrack] = []) -> MediaFile {
+        MediaFile(url: URL(fileURLWithPath: "/tmp/film.mkv"), duration: 3600,
+                  size: 4_000_000_000, videoCodec: "h264", width: 1920, height: 1080,
+                  audioTracks: [AudioTrack(id: 1, codec: "ac3", channels: 6,
+                                           language: "fre", title: "FR")],
+                  subtitleTracks: subtitles, isHDR: false)
+    }
+
+    func testStartAtSeeksBeforeInputAndShiftsTextSubtitles() {
+        let sub = SubtitleTrack(id: 3, codec: "subrip", language: "fre", title: "FR")
+        let m = longMedia(subtitles: [sub])
+        let decision = planner.decide(media: m, audio: m.audioTracks[0], subtitle: sub,
+                                      capabilities: nil, startAt: 600)
+        guard case .ffmpeg(let args, _, let size) = decision.plan
+        else { return XCTFail("attendu ffmpeg") }
+        guard let ss = args.firstIndex(of: "-ss"), let input = args.firstIndex(of: "-i")
+        else { return XCTFail("attendu -ss et -i") }
+        XCTAssertEqual(args[ss + 1], "600.0")
+        XCTAssertLessThan(ss, input)
+        let filter = args.first { $0.contains("setpts") } ?? ""
+        XCTAssertTrue(filter.contains("setpts=PTS+600.0/TB"))
+        XCTAssertTrue(filter.contains("setpts=PTS-600.0/TB"))
+        XCTAssertLessThan(size, Int64(3600 * 0.85 * 1_048_576))
+    }
+
+    func testStartAtForcesTranscodeEvenWhenDirectWouldWork() {
+        let m = longMedia()
+        guard case .ffmpeg = planner.decide(media: m, audio: m.audioTracks[0],
+                                            subtitle: nil, capabilities: nil,
+                                            startAt: 60).plan
+        else { return XCTFail("attendu ffmpeg") }
+    }
+
+    func testStartAtWithoutSubtitleHasNoSetpts() {
+        let m = longMedia()
+        let decision = planner.decide(media: m, audio: m.audioTracks[0], subtitle: nil,
+                                      capabilities: nil, startAt: 60)
+        guard case .ffmpeg(let args, _, _) = decision.plan else { return XCTFail("attendu ffmpeg") }
+        XCTAssertFalse(args.contains { $0.contains("setpts") })
+        XCTAssertTrue(args.contains("make_zero"))
+    }
 }
