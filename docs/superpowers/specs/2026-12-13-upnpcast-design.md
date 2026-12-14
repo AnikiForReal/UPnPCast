@@ -32,7 +32,8 @@ Application macOS native pour envoyer un fichier vidéo local vers un télévise
 ## Contraintes
 
 - macOS 12+, Swift 5, SwiftUI, interface en français.
-- ffmpeg/ffprobe déjà installés (`/opt/anaconda3/bin`, aussi chercher `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`).
+- ffmpeg/ffprobe cherchés dans `/opt/homebrew/opt/ffmpeg-full/bin`, `/opt/homebrew/bin`, `/opt/anaconda3/bin`, `/usr/local/bin`, `/usr/bin`.
+- Sous-titres texte : ffmpeg-full (libass) requis. Sans lui, ces pistes sont désactivées avec un message ; les sous-titres image PGS/VobSub marchent avec le ffmpeg standard.
 - Projet dans `/Users/walidlahiani/Documents/Projets/UPnPCast`.
 - TV de test : Philips à `192.168.49.1` (AVTransport:3). C'est la cible validée ; les autres renderers découverts sont en meilleur effort.
 
