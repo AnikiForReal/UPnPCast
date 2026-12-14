@@ -68,12 +68,12 @@ public struct ContentView: View {
                     Text(track.displayName).tag(Optional(track.id))
                 }
             }
-            Picker("Sous-titres", selection: $model.selectedSubtitleID) {
+            Picker("Sous-titres", selection: Binding(
+                get: { model.selectedSubtitleID },
+                set: { model.selectSubtitle(id: $0) })) {
                 Text("Aucun").tag(Int?.none)
-                ForEach(media.subtitleTracks) { track in
-                    Text(track.displayName)
-                        .tag(Optional(track.id))
-                        .disabled(!track.isSupported)
+                ForEach(model.availableSubtitles) { track in
+                    Text(track.displayName).tag(Optional(track.id))
                 }
             }
         }

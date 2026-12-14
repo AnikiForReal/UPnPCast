@@ -21,6 +21,9 @@ final class CastViewModel: ObservableObject {
     private var ffmpeg: FFmpegProcess?
     private var transport: AVTransport?
     private var pollTask: Task<Void, Never>?
+    private var lastFFmpegLog = ""
+    // Incrémenté à chaque cast/arrêt : invalide les tâches en vol.
+    private var generation = 0
 
     var isCasting: Bool {
         switch status {
@@ -31,6 +34,13 @@ final class CastViewModel: ObservableObject {
 
     var canCast: Bool {
         media != nil && selectedDevice != nil && !isCasting
+    }
+
+    var availableSubtitles: [SubtitleTrack] {
+        guard let media else { return [] }
+        return media.subtitleTracks.filter {
+            $0.isSupported && ($0.isBitmap || (tools?.supportsTextSubtitles ?? false))
+        }
     }
 
     private var selectedDevice: UPnPDevice? {
@@ -46,20 +56,30 @@ final class CastViewModel: ObservableObject {
     }
 
     func load(url: URL) {
+        stop()
         status = .probing
-        guard let tools = FFmpegTools.detect(searchPaths: FFmpegTools.searchPaths) else {
-            status = .failed("ffmpeg introuvable")
-            return
-        }
-        self.tools = tools
-        do {
-            let media = try MediaProbe(ffprobe: tools.ffprobe).probe(url: url)
-            self.media = media
-            selectedAudioID = media.audioTracks.first?.id
-            selectedSubtitleID = nil
-            status = .ready
-        } catch {
-            status = .failed(error.localizedDescription)
+        generation += 1
+        let gen = generation
+        Task.detached { [weak self] in
+            guard let tools = FFmpegTools.detect(searchPaths: FFmpegTools.searchPaths) else {
+                await MainActor.run { self?.applyFailure("ffmpeg introuvable", generation: gen) }
+                return
+            }
+            do {
+                let media = try MediaProbe(ffprobe: tools.ffprobe).probe(url: url)
+                await MainActor.run {
+                    guard let self, self.generation == gen else { return }
+                    self.tools = tools
+                    self.media = media
+                    self.selectedAudioID = media.audioTracks.first?.id
+                    self.selectedSubtitleID = nil
+                    self.status = .ready
+                }
+            } catch {
+                await MainActor.run {
+                    self?.applyFailure(error.localizedDescription, generation: gen)
+                }
+            }
         }
     }
 
@@ -101,25 +121,36 @@ final class CastViewModel: ObservableObject {
     }
 
     func cast() {
-        guard let media, let device = selectedDevice, let tools else { return }
+        guard !isCasting, let media, let device = selectedDevice, let tools else { return }
         status = .starting
+        generation += 1
+        let gen = generation
+        lastFFmpegLog = ""
         let plan = PlaybackPlanner().plan(
             media: media, audio: selectedAudio, subtitle: selectedSubtitle)
         do {
             let mime: String
+            let announcedSize: Int64?
             switch plan {
             case .direct(let url, let directMime):
                 server.source = .file(url, mime: directMime)
                 mime = directMime
+                announcedSize = media.size
             case .ffmpeg(let arguments, let streamMime):
                 let process = FFmpegProcess()
+                process.onLog = { [weak self] text in
+                    let line = text.split(separator: "\n").last.map(String.init) ?? ""
+                    guard !line.isEmpty else { return }
+                    Task { @MainActor in self?.lastFFmpegLog = line }
+                }
                 process.onExit = { [weak self] code in
                     Task { @MainActor in
                         guard let self, self.isCasting else { return }
                         if code == 0 {
                             self.stop()   // fin normale du flux
                         } else {
-                            self.fail("ffmpeg s'est arrêté (code \(code)).")
+                            let detail = self.lastFFmpegLog.isEmpty ? "" : " — \(self.lastFFmpegLog)"
+                            self.fail("ffmpeg s'est arrêté (code \(code))\(detail).")
                         }
                     }
                 }
@@ -127,10 +158,14 @@ final class CastViewModel: ObservableObject {
                 ffmpeg = process
                 server.source = .stream(handle, mime: streamMime)
                 mime = streamMime
+                announcedSize = nil
             }
             try server.start()
 
-            let ip = Self.localIP(towards: device.ip)
+            guard let ip = Self.localIP(towards: device.ip) else {
+                fail("Impossible de trouver l'adresse réseau locale pour joindre la TV.")
+                return
+            }
             let ext = mime == "video/x-matroska" ? "mkv" : (mime == "video/mp4" ? "mp4" : "ts")
             let url = "http://\(ip):\(server.port)/stream.\(ext)"
             let transport = AVTransport(device: device)
@@ -139,16 +174,19 @@ final class CastViewModel: ObservableObject {
                 title: media.url.deletingPathExtension().lastPathComponent,
                 url: url,
                 mime: mime,
-                size: media.size,
-                duration: Self.durationString(media.duration))
+                size: announcedSize,
+                duration: Self.durationString(media.duration),
+                audioCodec: selectedAudio?.codec)
 
             Task {
                 do {
                     try await transport.setURI(url: url, metadata: metadata)
                     try await transport.play()
+                    guard self.generation == gen else { return }
                     self.status = .casting
-                    self.startPolling(transport: transport)
+                    self.startPolling(transport: transport, generation: gen)
                 } catch {
+                    guard self.generation == gen else { return }
                     self.fail(error.localizedDescription)
                 }
             }
@@ -158,6 +196,7 @@ final class CastViewModel: ObservableObject {
     }
 
     func stop() {
+        generation += 1
         pollTask?.cancel()
         pollTask = nil
         if let transport {
@@ -171,9 +210,18 @@ final class CastViewModel: ObservableObject {
         status = media != nil ? .ready : .idle
     }
 
+    private func applyFailure(_ message: String, generation gen: Int) {
+        guard generation == gen else { return }
+        fail(message)
+    }
+
     private func fail(_ message: String) {
+        generation += 1
         pollTask?.cancel()
         pollTask = nil
+        if let transport {
+            Task { try? await transport.stop() }
+        }
         transport = nil
         server.stop()
         server.source = nil
@@ -182,13 +230,13 @@ final class CastViewModel: ObservableObject {
         status = .failed(message)
     }
 
-    private func startPolling(transport: AVTransport) {
+    private func startPolling(transport: AVTransport, generation gen: Int) {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             var sawPlaying = false
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard let self else { return }
+                guard let self, self.generation == gen else { return }
                 let state = (try? await transport.transportState()) ?? "?"
                 if state == "PLAYING" { sawPlaying = true }
                 if sawPlaying && (state == "STOPPED" || state == "NO_MEDIA_PRESENT") {
@@ -199,9 +247,9 @@ final class CastViewModel: ObservableObject {
         }
     }
 
-    private static func localIP(towards host: String) -> String {
+    private static func localIP(towards host: String) -> String? {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
-        guard fd >= 0 else { return "127.0.0.1" }
+        guard fd >= 0 else { return nil }
         defer { close(fd) }
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
@@ -212,7 +260,7 @@ final class CastViewModel: ObservableObject {
                 connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        guard connected == 0 else { return "127.0.0.1" }
+        guard connected == 0 else { return nil }
         var local = sockaddr_in()
         var length = socklen_t(MemoryLayout<sockaddr_in>.size)
         let named = withUnsafeMutablePointer(to: &local) { pointer in
@@ -220,8 +268,9 @@ final class CastViewModel: ObservableObject {
                 getsockname(fd, $0, &length)
             }
         }
-        guard named == 0 else { return "127.0.0.1" }
-        return String(cString: inet_ntoa(local.sin_addr))
+        guard named == 0 else { return nil }
+        let ip = String(cString: inet_ntoa(local.sin_addr))
+        return ip == "0.0.0.0" ? nil : ip
     }
 
     private static func durationString(_ seconds: Double) -> String {

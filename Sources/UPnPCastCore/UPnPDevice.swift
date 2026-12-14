@@ -34,8 +34,20 @@ func rxAll(_ text: String, _ pattern: String, group: Int = 1) -> [String] {
 }
 
 func xmlEscape(_ value: String) -> String {
-    value.replacingOccurrences(of: "&", with: "&amp;")
+    let cleaned = String(value.unicodeScalars.filter { scalar in
+        scalar.value >= 0x20 || scalar == "\t" || scalar == "\n" || scalar == "\r"
+    })
+    return cleaned.replacingOccurrences(of: "&", with: "&amp;")
         .replacingOccurrences(of: "<", with: "&lt;")
         .replacingOccurrences(of: ">", with: "&gt;")
         .replacingOccurrences(of: "\"", with: "&quot;")
+}
+
+func xmlUnescape(_ value: String) -> String {
+    value.replacingOccurrences(of: "&lt;", with: "<")
+        .replacingOccurrences(of: "&gt;", with: ">")
+        .replacingOccurrences(of: "&quot;", with: "\"")
+        .replacingOccurrences(of: "&#39;", with: "'")
+        .replacingOccurrences(of: "&apos;", with: "'")
+        .replacingOccurrences(of: "&amp;", with: "&")
 }

@@ -4,10 +4,12 @@ enum DIDL {
     private static let flags = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;" +
         "DLNA.ORG_FLAGS=01700000000000000000000000000000"
 
-    static func protocolInfo(mime: String) -> String {
+    static func protocolInfo(mime: String, audioCodec: String?) -> String {
         switch mime {
         case "video/x-matroska":
-            return "http-get:*:video/x-matroska:DLNA.ORG_PN=AVC_MKV_HP_HD_AC3;\(flags)"
+            // Le profil annoncé doit correspondre à l'audio réel, sinon certaines TV refusent.
+            let profile = audioCodec == "ac3" ? "DLNA.ORG_PN=AVC_MKV_HP_HD_AC3;" : ""
+            return "http-get:*:video/x-matroska:\(profile)\(flags)"
         case "video/mp4":
             return "http-get:*:video/mp4:\(flags)"
         case "video/MP2T":
@@ -18,14 +20,16 @@ enum DIDL {
     }
 
     static func metadata(title: String, url: String, mime: String,
-                         size: Int64, duration: String) -> String {
-        "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
+                         size: Int64?, duration: String, audioCodec: String?) -> String {
+        // Un flux transcode n'a pas de taille connue : on omet l'attribut.
+        let sizeAttribute = size.map { " size=\"\($0)\"" } ?? ""
+        return "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
         "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
         "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +
         "<item id=\"0\" parentID=\"-1\" restricted=\"1\">" +
         "<dc:title>\(xmlEscape(title))</dc:title>" +
         "<upnp:class>object.item.videoItem</upnp:class>" +
-        "<res protocolInfo=\"\(protocolInfo(mime: mime))\" size=\"\(size)\" " +
+        "<res protocolInfo=\"\(protocolInfo(mime: mime, audioCodec: audioCodec))\"\(sizeAttribute) " +
         "duration=\"\(duration)\">\(xmlEscape(url))</res></item></DIDL-Lite>"
     }
 }

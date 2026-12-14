@@ -75,9 +75,7 @@ enum SSDP {
 enum DeviceDescription {
     static func parse(xml: String, location: URL) -> (name: String, controlURL: URL?, serviceType: String?)? {
         guard let rawName = rxFirst(xml, #"<friendlyName>([^<]*)</friendlyName>"#) else { return nil }
-        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = "\(location.scheme ?? "http")://\(location.host ?? "")" +
-            (location.port.map { ":\($0)" } ?? "")
+        let name = xmlUnescape(rawName).trimmingCharacters(in: .whitespacesAndNewlines)
 
         for block in rxAll(xml, #"<service>(.*?)</service>"#) {
             guard let type = rxFirst(block, #"<serviceType>([^<]*)</serviceType>"#),
@@ -85,16 +83,17 @@ enum DeviceDescription {
                   var control = rxFirst(block, #"<controlURL>([^<]*)</controlURL>"#)
             else { continue }
             control = control.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !control.lowercased().hasPrefix("http") {
-                control = base + (control.hasPrefix("/") ? control : "/" + control)
-            }
-            return (name, URL(string: control), type)
+            // Résolu contre l'URL de description : gère les chemins relatifs et absolus.
+            let controlURL = URL(string: control, relativeTo: location)?.absoluteURL
+            return (name, controlURL, type)
         }
         return (name, nil, nil)
     }
 
     static func fetch(_ device: UPnPDevice) async throws -> UPnPDevice {
-        let (data, _) = try await URLSession.shared.data(from: device.location)
+        var request = URLRequest(url: device.location, timeoutInterval: 5)
+        request.httpMethod = "GET"
+        let (data, _) = try await URLSession.shared.data(for: request)
         let xml = String(decoding: data, as: UTF8.self)
         guard let parsed = parse(xml: xml, location: device.location) else { return device }
         var result = device

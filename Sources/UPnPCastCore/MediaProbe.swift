@@ -134,8 +134,16 @@ struct MediaProbe {
         do { try process.run() } catch {
             throw MediaProbeError.ffprobeFailed(error.localizedDescription)
         }
+        // stderr drainé en parallèle : sinon un gros message bloque le process.
+        let group = DispatchGroup()
+        var errorData = Data()
+        group.enter()
+        DispatchQueue.global().async {
+            errorData = stderr.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
         let data = stdout.fileHandleForReading.readDataToEndOfFile()
-        let errorData = stderr.fileHandleForReading.readDataToEndOfFile()
+        group.wait()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw MediaProbeError.ffprobeFailed(

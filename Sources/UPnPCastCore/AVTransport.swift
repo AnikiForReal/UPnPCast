@@ -3,11 +3,13 @@ import Foundation
 enum UPnPError: LocalizedError {
     case noControlURL
     case http(Int)
+    case fault(String)
 
     var errorDescription: String? {
         switch self {
         case .noControlURL: return "Ce téléviseur n'expose pas de contrôle AVTransport."
         case .http(let code): return "Le téléviseur a répondu HTTP \(code)."
+        case .fault(let code): return "Le téléviseur a refusé la commande (erreur UPnP \(code))."
         }
     }
 }
@@ -57,6 +59,12 @@ struct AVTransport {
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status >= 400 { throw UPnPError.http(status) }
-        return String(decoding: data, as: UTF8.self)
+        let xml = String(decoding: data, as: UTF8.self)
+        // Certaines TV renvoient un fault UPnP avec un statut HTTP 200.
+        if xml.contains("<s:Fault") || xml.contains("<UPnPError") {
+            let code = rxFirst(xml, #"<errorCode>([^<]*)</errorCode>"#) ?? "?"
+            throw UPnPError.fault(code)
+        }
+        return xml
     }
 }

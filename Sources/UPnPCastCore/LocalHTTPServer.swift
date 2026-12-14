@@ -12,11 +12,18 @@ final class LocalHTTPServer {
 
     private let lock = NSLock()
     private var listenFD: Int32 = -1
-    private var running = false
+    private var _running = false
+    private var streamBusy = false
     private var _source: Source?
 
     private(set) var port: UInt16 = 0
     var onLog: ((String) -> Void)?
+
+    private var running: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _running
+    }
 
     var source: Source? {
         get { lock.lock(); defer { lock.unlock() }; return _source }
@@ -60,25 +67,32 @@ final class LocalHTTPServer {
             }
         }
         port = UInt16(bigEndian: assigned.sin_port)
+        lock.lock()
         listenFD = fd
-        running = true
+        _running = true
+        streamBusy = false
+        lock.unlock()
 
-        let thread = Thread { [weak self] in self?.acceptLoop() }
+        let thread = Thread { [weak self] in self?.acceptLoop(fd) }
         thread.name = "UPnPCast.HTTP"
         thread.start()
     }
 
     func stop() {
-        running = false
-        if listenFD >= 0 {
-            close(listenFD)
-            listenFD = -1
+        lock.lock()
+        _running = false
+        let fd = listenFD
+        listenFD = -1
+        lock.unlock()
+        if fd >= 0 {
+            shutdown(fd, SHUT_RDWR)
+            close(fd)
         }
     }
 
-    private func acceptLoop() {
+    private func acceptLoop(_ fd: Int32) {
         while running {
-            let client = accept(listenFD, nil, nil)
+            let client = accept(fd, nil, nil)
             if client < 0 { continue }
             let thread = Thread { [weak self] in self?.serve(client) }
             thread.name = "UPnPCast.HTTP.client"
@@ -88,6 +102,8 @@ final class LocalHTTPServer {
 
     private func serve(_ fd: Int32) {
         defer { close(fd) }
+        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         guard let request = readRequest(fd) else { return }
         let lines = request.components(separatedBy: "\r\n")
         let parts = lines.first?.split(separator: " ") ?? []
@@ -142,8 +158,14 @@ final class LocalHTTPServer {
                 partial = true
             }
         }
-        guard size > 0, start >= 0, start <= end else {
-            _ = writeAll(fd, Data("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n".utf8))
+        guard size > 0 else {
+            _ = writeAll(fd, Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".utf8))
+            return
+        }
+        guard start >= 0, start <= end else {
+            let header = "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                "Content-Range: bytes */\(size)\r\nContent-Length: 0\r\n\r\n"
+            _ = writeAll(fd, Data(header.utf8))
             return
         }
 
@@ -174,6 +196,21 @@ final class LocalHTTPServer {
     }
 
     private func serveStream(fd: Int32, handle: FileHandle, mime: String, method: String) {
+        // Un seul client à la fois : deux lectures du même pipe le corrompraient.
+        lock.lock()
+        let busy = streamBusy
+        if !busy { streamBusy = true }
+        lock.unlock()
+        guard !busy else {
+            _ = writeAll(fd, Data("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".utf8))
+            return
+        }
+        defer {
+            lock.lock()
+            streamBusy = false
+            lock.unlock()
+        }
+
         var header = "HTTP/1.1 200 OK\r\n"
         header += "Content-Type: \(mime)\r\n"
         header += "transferMode.dlna.org: Streaming\r\n"
@@ -196,11 +233,10 @@ final class LocalHTTPServer {
             let count = read(fd, &chunk, chunk.count)
             if count <= 0 { return nil }
             buffer.append(contentsOf: chunk[0..<count])
-            if let text = String(bytes: buffer, encoding: .utf8), text.contains("\r\n\r\n") {
-                return text
-            }
+            let text = String(decoding: buffer, as: UTF8.self)
+            if text.contains("\r\n\r\n") { return text }
         }
-        return String(bytes: buffer, encoding: .utf8)
+        return String(decoding: buffer, as: UTF8.self)
     }
 
     @discardableResult
@@ -210,6 +246,7 @@ final class LocalHTTPServer {
             guard let base = raw.baseAddress else { return false }
             while sent < data.count {
                 let count = write(fd, base.advanced(by: sent), data.count - sent)
+                if count < 0 && errno == EINTR { continue }
                 if count <= 0 { return false }
                 sent += count
             }

@@ -33,17 +33,28 @@ final class FFmpegProcess {
             self?.lock.unlock()
             self?.onExit?(finished.terminationStatus)
         }
-        try process.run()
+        // État posé avant run() : le process peut mourir avant le retour de run().
         self.process = process
         lock.lock()
         _isRunning = true
         lock.unlock()
+        do {
+            try process.run()
+        } catch {
+            self.process = nil
+            lock.lock()
+            _isRunning = false
+            lock.unlock()
+            throw error
+        }
         return stdout.fileHandleForReading
     }
 
     func stop() {
-        process?.terminate()
-        process = nil
+        guard let process else { return }
+        self.process = nil
+        if process.isRunning { process.terminate() }
+        process.waitUntilExit()
         lock.lock()
         _isRunning = false
         lock.unlock()

@@ -28,11 +28,33 @@ final class UPnPTests: XCTestCase {
 
     func testDIDLEscapesTitleAndContainsSize() {
         let didl = DIDL.metadata(title: "Tom & Jerry <2>", url: "http://mac:8791/video.mkv",
-                                 mime: "video/x-matroska", size: 1234, duration: "0:44:27")
+                                 mime: "video/x-matroska", size: 1234, duration: "0:44:27",
+                                 audioCodec: "ac3")
         XCTAssertTrue(didl.contains("Tom &amp; Jerry &lt;2&gt;"))
         XCTAssertTrue(didl.contains("size=\"1234\""))
         XCTAssertTrue(didl.contains("duration=\"0:44:27\""))
         XCTAssertTrue(didl.contains("AVC_MKV_HP_HD_AC3"))
+    }
+
+    func testDIDLOmitsSizeAndProfileForTranscode() {
+        let didl = DIDL.metadata(title: "Film", url: "http://mac:8791/stream.ts",
+                                 mime: "video/MP2T", size: nil, duration: "0:05:00",
+                                 audioCodec: "aac")
+        XCTAssertFalse(didl.contains("size="))
+        XCTAssertFalse(didl.contains("DLNA.ORG_PN"))
+    }
+
+    func testResolvesControlURLUnderDescriptionPath() {
+        let xml = """
+        <root><device><friendlyName>Salon &amp; Cuisine</friendlyName><serviceList>
+        <service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+        <controlURL>control/AVTransport</controlURL></service></serviceList></device></root>
+        """
+        let parsed = DeviceDescription.parse(
+            xml: xml, location: URL(string: "http://192.168.49.1:49153/dmr/desc.xml")!)
+        XCTAssertEqual(parsed?.name, "Salon & Cuisine")
+        XCTAssertEqual(parsed?.controlURL?.absoluteString,
+                       "http://192.168.49.1:49153/dmr/control/AVTransport")
     }
 
     func testEnvelopeContainsActionAndBody() {

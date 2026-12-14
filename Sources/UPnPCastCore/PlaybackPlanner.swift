@@ -32,6 +32,10 @@ struct PlaybackPlanner {
         path.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "'", with: "\\'")
             .replacingOccurrences(of: ":", with: "\\:")
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+            .replacingOccurrences(of: ",", with: "\\,")
+            .replacingOccurrences(of: ";", with: "\\;")
     }
 
     private func directPlan(media: MediaFile, audio: AudioTrack?, subtitle: SubtitleTrack?) -> PlaybackPlan? {
@@ -60,13 +64,20 @@ struct PlaybackPlanner {
 
     private func ffmpegPlan(media: MediaFile, audio: AudioTrack?, subtitle: SubtitleTrack?) -> PlaybackPlan {
         var args = ["-hide_banner", "-loglevel", "warning", "-i", media.url.path]
-        let reencode = subtitle != nil
+        // Copier un codec que la TV ne lit pas donnerait un écran noir.
+        let reencode = subtitle != nil || media.videoCodec != "h264"
         let scale = reencode && media.height > 1080
 
         if let subtitle {
             if subtitle.isBitmap {
-                let base = scale ? "[0:v:0]scale=-2:1080[base];[base]" : "[0:v:0]"
-                args += ["-filter_complex", "\(base)[0:\(subtitle.id)]overlay[v]", "-map", "[v]"]
+                let graph: String
+                if scale {
+                    graph = "[0:v:0]scale=-2:1080[base];[0:\(subtitle.id)]scale=-2:1080[sub];" +
+                        "[base][sub]overlay[v]"
+                } else {
+                    graph = "[0:v:0][0:\(subtitle.id)]overlay[v]"
+                }
+                args += ["-filter_complex", graph, "-map", "[v]"]
             } else {
                 var filters: [String] = []
                 if scale { filters.append("scale=-2:1080") }
@@ -75,6 +86,8 @@ struct PlaybackPlanner {
                 filters.append("subtitles=\(Self.escapeFilterPath(media.url.path)):si=\(ordinal)")
                 args += ["-vf", filters.joined(separator: ","), "-map", "0:v:0"]
             }
+        } else if scale {
+            args += ["-vf", "scale=-2:1080", "-map", "0:v:0"]
         } else {
             args += ["-map", "0:v:0"]
         }

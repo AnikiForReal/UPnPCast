@@ -58,8 +58,20 @@ final class PlaybackPlannerTests: XCTestCase {
         XCTAssertTrue(args.contains("-an"))
     }
 
+    func testNonH264IsReencodedNotCopied() {
+        let m = media(video: "hevc", height: 2160)
+        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: nil) else {
+            return XCTFail("attendu ffmpeg")
+        }
+        XCTAssertTrue(args.contains("libx264"))
+        XCTAssertFalse(args.contains("copy"))
+        XCTAssertTrue(args.contains("scale=-2:1080"))
+    }
+
     func testFilterPathEscaping() {
         XCTAssertEqual(PlaybackPlanner.escapeFilterPath("/Vidéos/l'été: 1.mkv"),
                        "/Vidéos/l\\'été\\: 1.mkv")
+        XCTAssertEqual(PlaybackPlanner.escapeFilterPath("/tmp/Film [1080p], x;y.mkv"),
+                       "/tmp/Film \\[1080p\\]\\, x\\;y.mkv")
     }
 }

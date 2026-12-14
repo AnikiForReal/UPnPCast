@@ -59,6 +59,7 @@ l'autorisation « réseau local » (nécessaire pour découvrir la TV et lui ser
 - 4K/HDR : meilleur effort, la conversion réduit à 1080p et ne mappe pas le HDR.
 - Une seule TV à la fois, pas de file d'attente.
 - Les pistes de sous-titres non reconnues (exotiques) sont désactivées dans l'interface.
+- Avec un VPN ou plusieurs interfaces réseau actives, la découverte SSDP peut ne rien trouver.
 
 ## Tests
 
