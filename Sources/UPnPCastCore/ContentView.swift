@@ -236,6 +236,13 @@ public struct ContentView: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                if model.isTranscoding {
+                    ProgressView(value: model.conversionProgress)
+                        .controlSize(.small)
+                    Text("Conversion \(Int(model.conversionProgress * 100)) % — avance/retour limité")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
             HStack {
                 Button("Caster") { model.cast() }
@@ -269,7 +276,9 @@ public struct ContentView: View {
         case .probing: return "Analyse…"
         case .ready: return "Prêt"
         case .starting: return "Préparation…"
-        case .casting: return "Lecture sur la TV"
+        case .casting: return model.isTranscoding
+            ? "Lecture sur la TV · conversion \(Int(model.conversionProgress * 100)) %"
+            : "Lecture sur la TV"
         case .downloading: return "Téléchargement du sous-titre…"
         case .converting: return "Conversion… \(Int(model.conversionProgress * 100)) %"
         case .failed(let message): return message

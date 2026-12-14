@@ -122,7 +122,8 @@ Les sous-titres externes sont oubliés quand on charge une autre vidéo.
   La vidéo est copiée si elle est déjà dans un codec que la TV lit, sinon réencodée en
   `libx264 -preset veryfast`, avec passage en 1080p si la source est plus grande.
   Le serveur annonce une taille finale estimée : certaines TV refusent un flux sans
-  `Content-Length`, et celle-ci relit parfois une partie déjà téléchargée.
+  `Content-Length`, et celle-ci relit parfois une partie déjà téléchargée. La
+  progression de la conversion s'affiche pendant la lecture.
 - **HDR** (PQ ou HLG) : converti en SDR BT.709 (`zscale` + `tonemap`) pour éviter les
   couleurs délavées sur une TV SDR.
 - Sous-titres texte : incrustés via le filtre `subtitles` (libass).

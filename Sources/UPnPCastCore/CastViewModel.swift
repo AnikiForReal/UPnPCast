@@ -23,6 +23,8 @@ final class CastViewModel: ObservableObject {
     @Published private(set) var volume: Double = 50
     @Published private(set) var notice: String?
     @Published private(set) var conversionProgress: Double = 0
+    /// Conversion en cours pendant la lecture (pas de fichier complet à servir).
+    @Published private(set) var isTranscoding = false
     /// Convertir dans un fichier avant lecture : seule façon d'avancer/reculer ensuite.
     @Published var prepareForSeek = false
 
@@ -319,6 +321,7 @@ final class CastViewModel: ObservableObject {
         clientConnected = false
         lastFFmpegLog = ""
         conversionProgress = 0
+        isTranscoding = false
         notice = nil
         isPaused = false
         position = 0
@@ -344,8 +347,15 @@ final class CastViewModel: ObservableObject {
                     convertedFile = output
                     var args = arguments
                     if let index = args.lastIndex(of: "pipe:1") { args[index] = output.path }
+                    args.insert(contentsOf: ["-progress", "pipe:2", "-nostats"], at: 0)
+                    let total = max(media.duration, 1)
                     let process = FFmpegProcess()
                     process.onLog = { [weak self] text in
+                        if let micros = Self.progressMicros(text) {
+                            let progress = min(1, micros / 1_000_000 / total)
+                            Task { @MainActor in self?.conversionProgress = progress }
+                            return
+                        }
                         let line = text.split(separator: "\n").last.map(String.init) ?? ""
                         guard !line.isEmpty else { return }
                         upnpLog.notice("ffmpeg dit : \(line, privacy: .public)")
@@ -354,15 +364,19 @@ final class CastViewModel: ObservableObject {
                     process.onExit = { [weak self] code in
                         Task { @MainActor in
                             guard let self, self.generation == gen else { return }
+                            self.isTranscoding = false
                             if code != 0 {
                                 let detail = self.lastFFmpegLog.isEmpty ? "" : " — \(self.lastFFmpegLog)"
                                 self.fail("ffmpeg s'est arrêté (code \(code))\(detail).")
+                            } else {
+                                self.conversionProgress = 1
                             }
                             // Succès : le serveur finit de servir le fichier, la TV s'arrête seule.
                         }
                     }
                     _ = try process.start(executable: tools.ffmpeg, arguments: args)
                     ffmpeg = process
+                    isTranscoding = true
                     upnpLog.notice("ffmpeg : \(args.joined(separator: " "), privacy: .public)")
                     server.source = .growingFile(output, mime: streamMime,
                                                  expectedSize: estimatedSize,
@@ -545,6 +559,8 @@ final class CastViewModel: ObservableObject {
         removeConvertedFile()
         isPaused = false
         position = 0
+        conversionProgress = 0
+        isTranscoding = false
         status = media != nil ? .ready : .idle
     }
 
@@ -584,6 +600,7 @@ final class CastViewModel: ObservableObject {
         ffmpeg = nil
         removeConvertedFile()
         isPaused = false
+        isTranscoding = false
         status = .failed(message)
     }
 
