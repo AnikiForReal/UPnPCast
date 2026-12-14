@@ -1,0 +1,221 @@
+import Foundation
+import Darwin
+
+final class LocalHTTPServer {
+    enum Source {
+        case file(URL, mime: String)
+        case stream(FileHandle, mime: String)
+    }
+
+    private static let dlnaFlags = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;" +
+        "DLNA.ORG_FLAGS=01700000000000000000000000000000"
+
+    private let lock = NSLock()
+    private var listenFD: Int32 = -1
+    private var running = false
+    private var _source: Source?
+
+    private(set) var port: UInt16 = 0
+    var onLog: ((String) -> Void)?
+
+    var source: Source? {
+        get { lock.lock(); defer { lock.unlock() }; return _source }
+        set { lock.lock(); _source = newValue; lock.unlock() }
+    }
+
+    func start() throws {
+        signal(SIGPIPE, SIG_IGN)
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw LocalHTTPServerError.socket("création") }
+
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: 1, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = INADDR_ANY
+
+        let bound = withUnsafePointer(to: &addr) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0 else {
+            close(fd)
+            throw LocalHTTPServerError.socket("bind")
+        }
+        guard listen(fd, 16) == 0 else {
+            close(fd)
+            throw LocalHTTPServerError.socket("listen")
+        }
+
+        var assigned = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &assigned) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &length)
+            }
+        }
+        port = UInt16(bigEndian: assigned.sin_port)
+        listenFD = fd
+        running = true
+
+        let thread = Thread { [weak self] in self?.acceptLoop() }
+        thread.name = "UPnPCast.HTTP"
+        thread.start()
+    }
+
+    func stop() {
+        running = false
+        if listenFD >= 0 {
+            close(listenFD)
+            listenFD = -1
+        }
+    }
+
+    private func acceptLoop() {
+        while running {
+            let client = accept(listenFD, nil, nil)
+            if client < 0 { continue }
+            let thread = Thread { [weak self] in self?.serve(client) }
+            thread.name = "UPnPCast.HTTP.client"
+            thread.start()
+        }
+    }
+
+    private func serve(_ fd: Int32) {
+        defer { close(fd) }
+        guard let request = readRequest(fd) else { return }
+        let lines = request.components(separatedBy: "\r\n")
+        let parts = lines.first?.split(separator: " ") ?? []
+        guard parts.count >= 2 else {
+            _ = writeAll(fd, Data("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".utf8))
+            return
+        }
+        let method = parts[0].uppercased()
+        guard method == "GET" || method == "HEAD" else {
+            _ = writeAll(fd, Data("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n".utf8))
+            return
+        }
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            headers[name] = value
+        }
+
+        lock.lock()
+        let source = _source
+        lock.unlock()
+
+        switch source {
+        case .file(let url, let mime):
+            serveFile(fd: fd, url: url, mime: mime, method: method, range: headers["range"])
+        case .stream(let handle, let mime):
+            serveStream(fd: fd, handle: handle, mime: mime, method: method)
+        case nil:
+            _ = writeAll(fd, Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".utf8))
+        }
+    }
+
+    private func serveFile(fd: Int32, url: URL, mime: String, method: String, range: String?) {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+        var start: Int64 = 0
+        var end = max(0, size - 1)
+        var partial = false
+
+        if let range, range.hasPrefix("bytes=") {
+            let spec = range.dropFirst("bytes=".count)
+            let bounds = spec.split(separator: "-", omittingEmptySubsequences: false)
+            if let first = bounds.first, let requestedStart = Int64(first) {
+                start = requestedStart
+                if bounds.count > 1, let requestedEnd = Int64(bounds[1]) {
+                    end = min(requestedEnd, max(0, size - 1))
+                }
+                partial = true
+            }
+        }
+        guard size > 0, start >= 0, start <= end else {
+            _ = writeAll(fd, Data("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n".utf8))
+            return
+        }
+
+        let status = partial ? "206 Partial Content" : "200 OK"
+        var header = "HTTP/1.1 \(status)\r\n"
+        if partial {
+            header += "Content-Range: bytes \(start)-\(end)/\(size)\r\n"
+        }
+        header += "Content-Length: \(end - start + 1)\r\n"
+        header += "Content-Type: \(mime)\r\n"
+        header += "Accept-Ranges: bytes\r\n"
+        header += "transferMode.dlna.org: Streaming\r\n"
+        header += "contentFeatures.dlna.org: http-get:*:\(mime):\(Self.dlnaFlags)\r\n"
+        header += "Connection: close\r\n\r\n"
+        guard writeAll(fd, Data(header.utf8)) else { return }
+        if method == "HEAD" { return }
+
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return }
+        defer { try? handle.close() }
+        try? handle.seek(toOffset: UInt64(start))
+        var remaining = end - start + 1
+        while remaining > 0 {
+            let chunk = handle.readData(ofLength: Int(min(256 * 1024, remaining)))
+            if chunk.isEmpty { break }
+            guard writeAll(fd, chunk) else { return }
+            remaining -= Int64(chunk.count)
+        }
+    }
+
+    private func serveStream(fd: Int32, handle: FileHandle, mime: String, method: String) {
+        var header = "HTTP/1.1 200 OK\r\n"
+        header += "Content-Type: \(mime)\r\n"
+        header += "transferMode.dlna.org: Streaming\r\n"
+        header += "contentFeatures.dlna.org: http-get:*:\(mime):\(Self.dlnaFlags)\r\n"
+        header += "Connection: close\r\n\r\n"
+        guard writeAll(fd, Data(header.utf8)) else { return }
+        if method == "HEAD" { return }
+
+        while true {
+            let data = handle.availableData
+            if data.isEmpty { break }
+            guard writeAll(fd, data) else { return }
+        }
+    }
+
+    private func readRequest(_ fd: Int32) -> String? {
+        var buffer = [UInt8]()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while buffer.count < 16 * 1024 {
+            let count = read(fd, &chunk, chunk.count)
+            if count <= 0 { return nil }
+            buffer.append(contentsOf: chunk[0..<count])
+            if let text = String(bytes: buffer, encoding: .utf8), text.contains("\r\n\r\n") {
+                return text
+            }
+        }
+        return String(bytes: buffer, encoding: .utf8)
+    }
+
+    @discardableResult
+    private func writeAll(_ fd: Int32, _ data: Data) -> Bool {
+        var sent = 0
+        return data.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return false }
+            while sent < data.count {
+                let count = write(fd, base.advanced(by: sent), data.count - sent)
+                if count <= 0 { return false }
+                sent += count
+            }
+            return true
+        }
+    }
+}
+
+enum LocalHTTPServerError: LocalizedError {
+    case socket(String)
+    var errorDescription: String? { "Erreur du serveur HTTP local (\(String(describing: self)))." }
+}
