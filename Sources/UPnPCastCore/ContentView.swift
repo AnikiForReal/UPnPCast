@@ -250,6 +250,11 @@ public struct ContentView: View {
                     .disabled(!model.canCast)
                 Button(model.isPaused ? "Reprendre" : "Pause") { model.togglePause() }
                     .disabled(model.status != .casting)
+                Button("+10 s") { model.skip(by: 10) }
+                    .disabled(!model.canSeek)
+                    .help(model.isCasting && !model.isSeekable
+                          ? "Indisponible pendant la conversion à la volée — cocher « Convertir d'abord »"
+                          : "Avancer de 10 secondes")
                 Button("Arrêter") { model.stop() }
                     .disabled(!model.isCasting)
                 Spacer()

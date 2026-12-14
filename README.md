@@ -79,7 +79,7 @@ l'autorisation « réseau local » (nécessaire pour découvrir la TV et lui ser
 4. Choisir la piste audio et, si besoin, une piste de sous-titres.
 5. Cliquer « Caster ». « Arrêter » coupe la lecture et le serveur local.
 
-Pendant la lecture : **Pause/Reprendre**, **volume** (si la TV expose
+Pendant la lecture : **Pause/Reprendre**, **+10 s**, **volume** (si la TV expose
 `RenderingControl`), barre de progression. La TV et les langues choisies sont
 mémorisées, et la lecture reprend à l'endroit où vous l'avez quittée (à partir de 30 s).
 

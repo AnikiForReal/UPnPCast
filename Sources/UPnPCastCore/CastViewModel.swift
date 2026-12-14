@@ -25,6 +25,8 @@ final class CastViewModel: ObservableObject {
     @Published private(set) var conversionProgress: Double = 0
     /// Conversion en cours pendant la lecture (pas de fichier complet à servir).
     @Published private(set) var isTranscoding = false
+    /// Avance/retour possible : lecture directe ou fichier déjà converti.
+    @Published private(set) var isSeekable = false
     /// Convertir dans un fichier avant lecture : seule façon d'avancer/reculer ensuite.
     @Published var prepareForSeek = false
 
@@ -69,6 +71,10 @@ final class CastViewModel: ObservableObject {
 
     var canCast: Bool {
         media != nil && selectedDevice != nil && !isCasting
+    }
+
+    var canSeek: Bool {
+        status == .casting && isSeekable
     }
 
     var hasVolumeControl: Bool {
@@ -322,6 +328,7 @@ final class CastViewModel: ObservableObject {
         lastFFmpegLog = ""
         conversionProgress = 0
         isTranscoding = false
+        isSeekable = false
         notice = nil
         isPaused = false
         position = 0
@@ -394,6 +401,7 @@ final class CastViewModel: ObservableObject {
     private func startServerAndPlay(device: UPnPDevice, media: MediaFile, mime: String,
                                     size: Int64?, gen: Int, resume: Double,
                                     seekable: Bool, audioCodec: String?) throws {
+        isSeekable = seekable
         try server.start()
         guard let ip = Self.localIP(towards: device.ip) else {
             throw CastError.noLocalIP
@@ -526,6 +534,27 @@ final class CastViewModel: ObservableObject {
         }
     }
 
+    func skip(by seconds: Double) {
+        guard canSeek, let transport else { return }
+        let target = min(max(position + seconds, 0), duration > 0 ? duration : .infinity)
+        let gen = generation
+        enqueueTransport {
+            do {
+                try await transport.seek(to: target)
+                await MainActor.run {
+                    guard self.generation == gen else { return }
+                    self.position = target
+                    self.notice = nil
+                }
+            } catch {
+                await MainActor.run {
+                    guard self.generation == gen else { return }
+                    self.notice = error.localizedDescription
+                }
+            }
+        }
+    }
+
     func setVolume(_ value: Double) {
         volume = value
         volumeTask?.cancel()
@@ -561,6 +590,7 @@ final class CastViewModel: ObservableObject {
         position = 0
         conversionProgress = 0
         isTranscoding = false
+        isSeekable = false
         status = media != nil ? .ready : .idle
     }
 
@@ -601,6 +631,7 @@ final class CastViewModel: ObservableObject {
         removeConvertedFile()
         isPaused = false
         isTranscoding = false
+        isSeekable = false
         status = .failed(message)
     }
 
