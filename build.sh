@@ -1,21 +1,64 @@
 #!/bin/bash
-# build.sh — compile UPnPCast et crée dist/UPnPCast.app
+# build.sh — compile UPnPCast et crée dist/UPnPCast.app (binaire universel).
+# Usage : ./build.sh [--quiet] [--run]
 set -euo pipefail
 
 APP_NAME="UPnPCast"
 VERSION="1.0.0"
 BUNDLE_ID="com.walidlahiani.upnpcast"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-BUILD="$ROOT/.build/release"
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 
-swift build -c release --package-path "$ROOT"
+QUIET=0
+RUN=0
+for arg in "$@"; do
+  case "$arg" in
+    --quiet|-q) QUIET=1 ;;
+    --run) RUN=1 ;;
+  esac
+done
 
+STEP=0
+TOTAL=6
+STEP_START=0
+BUILD_START=$SECONDS
+
+step() {
+  STEP=$((STEP + 1))
+  STEP_START=$SECONDS
+  printf '\n[%d/%d] %s\n' "$STEP" "$TOTAL" "$1"
+}
+done_step() {
+  printf '       ✓ %s (%ds)\n' "$1" "$((SECONDS - STEP_START))"
+}
+trap 'printf "\n✗ Échec à l’étape %d/%d.\n" "$STEP" "$TOTAL" >&2' ERR
+
+step "Chaîne Swift"
+if ! command -v swift >/dev/null 2>&1; then
+  echo "  ✗ Swift introuvable. Installez Xcode ou les Command Line Tools :" >&2
+  echo "      xcode-select --install" >&2
+  exit 1
+fi
+done_step "$(swift --version 2>/dev/null | head -1)"
+
+step "Compilation universelle (arm64 + x86_64)"
+if (( QUIET )); then
+  swift build -c release --package-path "$ROOT" --arch arm64 --arch x86_64 >/dev/null
+else
+  swift build -c release --package-path "$ROOT" --arch arm64 --arch x86_64
+fi
+BINARY="$ROOT/.build/apple/Products/Release/$APP_NAME"
+[[ -x "$BINARY" ]] || BINARY="$ROOT/.build/release/$APP_NAME"
+done_step "binaire produit"
+
+step "Assemblage du .app"
 rm -rf "$DIST"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BUILD/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
+cp "$BINARY" "$APP/Contents/MacOS/$APP_NAME"
 chmod +x "$APP/Contents/MacOS/$APP_NAME"
+cp "$ROOT/install.sh" "$APP/Contents/Resources/install.sh"
+chmod +x "$APP/Contents/Resources/install.sh"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -36,10 +79,28 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+done_step "dist/UPnPCast.app"
 
-codesign --force --deep --sign - "$APP" 2>/dev/null || echo "(signature ad-hoc ignorée)"
-echo "✓ $APP"
+step "Signature ad-hoc"
+if codesign --force --deep --sign - "$APP" 2>/dev/null; then
+  done_step "signé"
+else
+  echo "       ! signature ad-hoc ignorée"
+fi
 
-if [[ "${1:-}" == "--run" ]]; then
-    open "$APP"
+step "Vérification"
+ARCHS="$(lipo -archs "$APP/Contents/MacOS/$APP_NAME")"
+echo "       lipo : $ARCHS"
+if codesign --verify --deep "$APP" 2>/dev/null; then
+  echo "       codesign : OK"
+else
+  echo "       codesign : non vérifié"
+fi
+done_step "vérifié"
+
+step "Résumé"
+printf '       %s — %s — %ds\n' "$APP" "$(du -sh "$APP" | cut -f1)" "$((SECONDS - BUILD_START))"
+
+if (( RUN )); then
+  open "$APP"
 fi

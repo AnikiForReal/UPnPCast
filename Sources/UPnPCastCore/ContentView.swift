@@ -3,11 +3,14 @@ import UniformTypeIdentifiers
 
 public struct ContentView: View {
     @StateObject private var model = CastViewModel()
+    @StateObject private var installer = DependencyInstaller()
+    @State private var dependency: DependencyStatus?
 
     public init() {}
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            dependencyBanner
             dropZone
             if let media = model.media {
                 mediaSummary(media)
@@ -22,7 +25,66 @@ public struct ContentView: View {
         }
         .padding(20)
         .frame(minWidth: 520, minHeight: 420)
-        .onAppear { model.refreshDevices() }
+        .onAppear {
+            model.refreshDevices()
+            dependency = Dependencies.check()
+        }
+        .onChange(of: installer.exitCode) { code in
+            if code == 0 { dependency = Dependencies.check() }
+        }
+    }
+
+    @ViewBuilder
+    private var dependencyBanner: some View {
+        if let dependency, dependency.needsAttention {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: dependency.isBlocking
+                          ? "exclamationmark.triangle.fill" : "info.circle")
+                        .foregroundStyle(dependency.isBlocking ? .red : .orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(dependency.title).font(.callout).bold()
+                        Text(dependency.detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    if installer.canInstall && !installer.isRunning {
+                        Button("Installer") { installer.install() }
+                    }
+                    Button("Copier la commande") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString("brew install ffmpeg-full", forType: .string)
+                    }
+                }
+                if installer.isRunning || !installer.log.isEmpty {
+                    ScrollView {
+                        Text(installer.log.isEmpty ? "Démarrage…" : installer.log)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 110)
+                    .padding(6)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(.black.opacity(0.06)))
+                }
+                if installer.isRunning {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Installation en cours…").font(.caption)
+                        Spacer()
+                        Button("Annuler") { installer.cancel() }
+                    }
+                } else if let code = installer.exitCode, code != 0 {
+                    Text("L'installation a échoué (code \(code)).")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 10).fill(.orange.opacity(0.08)))
+        }
     }
 
     private var dropZone: some View {

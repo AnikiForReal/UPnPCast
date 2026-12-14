@@ -3,32 +3,69 @@
 Application macOS native pour envoyer une vidéo locale vers un téléviseur UPnP/DLNA
 (Philips, Samsung, LG, Sony…), avec choix de la piste audio et des sous-titres.
 
-## Prérequis
+## Prérequis (utiliser l'application)
 
-- macOS 12 ou plus récent.
-- `ffmpeg` et `ffprobe` installés. Homebrew :
+| Dépendance | Pourquoi | Installation |
+|---|---|---|
+| macOS 12 ou plus récent | — | — |
+| [Homebrew](https://brew.sh) | installe `ffmpeg-full` | voir le site |
+| `ffmpeg-full` | analyse, conversion, sous-titres | `brew install ffmpeg-full` |
 
-  ```bash
-  brew install ffmpeg
-  ```
+`ffmpeg-full` est indispensable : le `ffmpeg` standard de Homebrew est compilé **sans
+libass**, donc sans incrustation des sous-titres texte.
 
-- Sous-titres texte (SRT, ASS, WebVTT…) incrustés dans l'image : il faut une version
-  d'ffmpeg compilée avec libass. Avec Homebrew :
-
-  ```bash
-  brew install ffmpeg-full
-  ```
-
-  UPnPCast cherche ffmpeg dans cet ordre : `/opt/homebrew/opt/ffmpeg-full/bin`,
-  `/opt/homebrew/bin`, `/opt/anaconda3/bin`, `/usr/local/bin`, `/opt/local/bin`,
-  `/usr/bin`. La première version trouvée qui gère le filtre `subtitles` est utilisée.
-
-## Compilation
+### Installation automatique
 
 ```bash
-./build.sh          # crée dist/UPnPCast.app
-./build.sh --run    # compile puis ouvre l'application
+./install.sh
 ```
+
+Le script vérifie macOS, Homebrew et `ffmpeg-full`, installe ce qui manque, puis
+contrôle que `ffprobe` et le filtre `subtitles` sont disponibles. Relancé, il ne fait rien.
+
+Pour un simple diagnostic, sans rien modifier :
+
+```bash
+./install.sh --check   # code 1 si une dépendance manque
+```
+
+### Vérification manuelle
+
+`ffmpeg-full` est *keg-only* : il n'est pas lié dans le `PATH`. Utilisez donc son chemin
+complet, sinon vous testez le `ffmpeg` standard :
+
+```bash
+/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg -filters | grep subtitles
+```
+
+Sur un Mac Intel, remplacez `/opt/homebrew` par `/usr/local`.
+
+L'application cherche ffmpeg dans cet ordre : `/opt/homebrew/opt/ffmpeg-full/bin`,
+`/usr/local/opt/ffmpeg-full/bin`, `/opt/homebrew/bin`, `/opt/anaconda3/bin`,
+`/usr/local/bin`, `/opt/local/bin`, `/usr/bin`. La première version trouvée qui gère le
+filtre `subtitles` est utilisée.
+
+### Si l'application affiche un bandeau
+
+- **Homebrew n'est pas installé** : installez-le depuis https://brew.sh.
+- **ffmpeg-full n'est pas installé** : bouton « Installer » dans l'application, ou
+  `brew install ffmpeg-full`.
+- **Sous-titres texte indisponibles** : un `ffmpeg` sans libass a été trouvé (souvent
+  celui d'Anaconda). Installez `ffmpeg-full` ; l'application le préférera.
+
+## Compiler depuis les sources
+
+Xcode ou les Command Line Tools sont nécessaires **uniquement pour compiler** :
+
+```bash
+xcode-select --install   # ou installer Xcode
+./build.sh               # crée dist/UPnPCast.app
+./build.sh --run         # compile puis ouvre l'application
+./build.sh --quiet       # masque la sortie de swift build
+```
+
+Le projet n'a **aucune dépendance Swift tierce** : `swift build` fonctionne hors ligne.
+Le binaire produit est universel (arm64 + x86_64) et cible macOS 12.
 
 L'application est signée en ad-hoc ; au premier lancement, macOS peut demander
 l'autorisation « réseau local » (nécessaire pour découvrir la TV et lui servir la vidéo).
@@ -68,8 +105,8 @@ swift test
 ```
 
 Les tests couvrent l'analyse ffprobe, le choix du mode de lecture, le serveur HTTP
-(requêtes `Range`, flux, déconnexion client) et l'analyse des réponses SSDP/SOAP.
-Aucun test ne contacte de téléviseur.
+(requêtes `Range`, flux, déconnexion client), l'analyse des réponses SSDP/SOAP et la
+détection des dépendances. Aucun test ne contacte de téléviseur.
 
 ## Licence
 

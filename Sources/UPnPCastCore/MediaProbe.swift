@@ -77,6 +77,7 @@ struct FFmpegTools {
 
     static let searchPaths = [
         "/opt/homebrew/opt/ffmpeg-full/bin",
+        "/usr/local/opt/ffmpeg-full/bin",
         "/opt/homebrew/bin",
         "/opt/anaconda3/bin",
         "/usr/local/bin",
