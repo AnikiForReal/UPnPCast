@@ -5,6 +5,8 @@ public struct ContentView: View {
     @StateObject private var model = CastViewModel()
     @StateObject private var installer = DependencyInstaller()
     @State private var dependency: DependencyStatus?
+    @State private var showURLSheet = false
+    @State private var subtitleURL = ""
 
     public init() {}
 
@@ -32,6 +34,30 @@ public struct ContentView: View {
         .onChange(of: installer.exitCode) { code in
             if code == 0 { dependency = Dependencies.check() }
         }
+        .sheet(isPresented: $showURLSheet) { urlSheet }
+    }
+
+    private var urlSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Sous-titre depuis une URL").font(.headline)
+            TextField("https://exemple.com/film.srt", text: $subtitleURL)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 380)
+            HStack {
+                Spacer()
+                Button("Annuler") { showURLSheet = false }
+                Button("Ajouter") {
+                    let trimmed = subtitleURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let url = URL(string: trimmed) {
+                        model.addExternalSubtitle(url: url)
+                        showURLSheet = false
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(URL(string: subtitleURL.trimmingCharacters(in: .whitespacesAndNewlines)) == nil)
+            }
+        }
+        .padding(20)
     }
 
     @ViewBuilder
@@ -130,12 +156,29 @@ public struct ContentView: View {
                     Text(track.displayName).tag(Optional(track.id))
                 }
             }
-            Picker("Sous-titres", selection: Binding(
-                get: { model.selectedSubtitleID },
-                set: { model.selectSubtitle(id: $0) })) {
-                Text("Aucun").tag(Int?.none)
-                ForEach(model.availableSubtitles) { track in
-                    Text(track.displayName).tag(Optional(track.id))
+            HStack {
+                Picker("Sous-titres", selection: Binding(
+                    get: { model.selectedSubtitleID },
+                    set: { model.selectSubtitle(id: $0) })) {
+                    Text("Aucun").tag(Int?.none)
+                    ForEach(model.availableSubtitles) { track in
+                        Text(track.displayName).tag(Optional(track.id))
+                    }
+                }
+                Menu {
+                    Button("Fichier…") { chooseSubtitleFile() }
+                    Button("Depuis une URL…") { showURLSheet = true }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Ajouter un sous-titre externe")
+            }
+            if model.selectedSubtitleIsExternal {
+                Stepper(value: $model.subtitleOffset, in: -30...30, step: 0.5) {
+                    Text("Décalage : \(String(format: "%+.1f", model.subtitleOffset)) s")
+                        .font(.caption)
                 }
             }
         }
@@ -185,6 +228,7 @@ public struct ContentView: View {
         case .ready: return "Prêt"
         case .starting: return "Préparation…"
         case .casting: return "Lecture sur la TV"
+        case .downloading: return "Téléchargement du sous-titre…"
         case .failed(let message): return message
         }
     }
@@ -197,6 +241,16 @@ public struct ContentView: View {
     private func durationText(_ seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded()))
         return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+    }
+
+    private func chooseSubtitleFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = ["srt", "ass", "ssa", "vtt"]
+            .compactMap { UTType(filenameExtension: $0) }
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        model.addExternalSubtitle(fileURL: url)
     }
 
     private func chooseFile() {

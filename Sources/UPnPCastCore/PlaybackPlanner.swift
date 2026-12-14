@@ -70,7 +70,13 @@ struct PlaybackPlanner {
         let scale = reencode && media.height > 1080
 
         if let subtitle {
-            if subtitle.isBitmap {
+            if let external = subtitle.externalURL {
+                // Déjà converti en ASS UTF-8 par ExternalSubtitle.normalize.
+                var filters: [String] = []
+                if scale { filters.append("scale=-2:1080") }
+                filters.append("subtitles=\(Self.escapeFilterPath(external.path))")
+                args += ["-vf", filters.joined(separator: ","), "-map", "0:v:0"]
+            } else if subtitle.isBitmap {
                 let graph: String
                 if scale {
                     graph = "[0:v:0]scale=-2:1080[base];[0:\(subtitle.id)]scale=-2:1080[sub];" +

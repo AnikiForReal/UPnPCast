@@ -4,7 +4,7 @@ import Darwin
 @MainActor
 final class CastViewModel: ObservableObject {
     enum Status: Equatable {
-        case idle, probing, ready, starting, casting
+        case idle, probing, ready, starting, casting, downloading
         case failed(String)
     }
 
@@ -15,6 +15,8 @@ final class CastViewModel: ObservableObject {
     @Published var selectedSubtitleID: Int?
     @Published private(set) var status: Status = .idle
     @Published private(set) var isScanning = false
+    @Published private(set) var externalSubtitles: [SubtitleTrack] = []
+    @Published var subtitleOffset: Double = 0
 
     private var tools: FFmpegTools?
     private let server = LocalHTTPServer()
@@ -25,6 +27,14 @@ final class CastViewModel: ObservableObject {
     private var lastFFmpegLog = ""
     // Incrémenté à chaque cast/arrêt : invalide les tâches en vol.
     private var generation = 0
+    private var externalSources: [Int: (source: URL, encoding: String)] = [:]
+    private var nextExternalID = -1
+    private let subtitleDirectory: URL = {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("UPnPCast-subs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }()
 
     var isCasting: Bool {
         switch status {
@@ -38,10 +48,15 @@ final class CastViewModel: ObservableObject {
     }
 
     var availableSubtitles: [SubtitleTrack] {
-        guard let media else { return [] }
-        return media.subtitleTracks.filter {
+        guard let media else { return externalSubtitles }
+        let embedded = media.subtitleTracks.filter {
             $0.isSupported && ($0.isBitmap || (tools?.supportsTextSubtitles ?? false))
         }
+        return embedded + externalSubtitles
+    }
+
+    var selectedSubtitleIsExternal: Bool {
+        selectedSubtitle?.isExternal ?? false
     }
 
     private var selectedDevice: UPnPDevice? {
@@ -53,7 +68,11 @@ final class CastViewModel: ObservableObject {
     }
 
     private var selectedSubtitle: SubtitleTrack? {
-        media?.subtitleTracks.first { $0.id == selectedSubtitleID }
+        if let id = selectedSubtitleID,
+           let external = externalSubtitles.first(where: { $0.id == id }) {
+            return external
+        }
+        return media?.subtitleTracks.first { $0.id == selectedSubtitleID }
     }
 
     func load(url: URL) {
@@ -74,6 +93,9 @@ final class CastViewModel: ObservableObject {
                     self.media = media
                     self.selectedAudioID = media.audioTracks.first?.id
                     self.selectedSubtitleID = nil
+                    self.externalSubtitles = []
+                    self.externalSources = [:]
+                    self.subtitleOffset = 0
                     self.status = .ready
                 }
             } catch {
@@ -89,11 +111,71 @@ final class CastViewModel: ObservableObject {
             selectedSubtitleID = nil
             return
         }
+        if externalSubtitles.contains(where: { $0.id == id }) {
+            selectedSubtitleID = id
+            return
+        }
         guard let track = media?.subtitleTracks.first(where: { $0.id == id }),
               track.isSupported
         else { return }
         if !track.isBitmap && !(tools?.supportsTextSubtitles ?? false) { return }
         selectedSubtitleID = id
+    }
+
+    func addExternalSubtitle(fileURL: URL) {
+        guard let tools else {
+            fail("ffmpeg introuvable.")
+            return
+        }
+        let ext = fileURL.pathExtension.lowercased()
+        guard ExternalSubtitle.supportedExtensions.contains(ext) else {
+            fail("Format non supporté : .\(ext) (SRT, ASS ou VTT attendu).")
+            return
+        }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            guard data.count <= ExternalSubtitle.maxBytes else {
+                throw ExternalSubtitleError.tooLarge
+            }
+            let encoding = ExternalSubtitle.detectEncoding(data)
+            let copy = subtitleDirectory.appendingPathComponent("\(UUID().uuidString).\(ext)")
+            try data.write(to: copy)
+            let ass = try ExternalSubtitle.normalize(
+                source: copy, encoding: encoding, offset: 0,
+                ffmpeg: tools.ffmpeg, directory: subtitleDirectory)
+
+            let id = nextExternalID
+            nextExternalID -= 1
+            externalSources[id] = (copy, encoding)
+            externalSubtitles.append(SubtitleTrack(
+                id: id, codec: "ass", language: "",
+                title: fileURL.deletingPathExtension().lastPathComponent,
+                externalURL: ass))
+            subtitleOffset = 0
+            selectedSubtitleID = id
+            status = .ready
+        } catch {
+            fail("Sous-titre : \(error.localizedDescription)")
+        }
+    }
+
+    func addExternalSubtitle(url: URL) {
+        guard tools != nil else {
+            fail("ffmpeg introuvable.")
+            return
+        }
+        status = .downloading
+        let directory = subtitleDirectory
+        Task.detached { [weak self] in
+            do {
+                let file = try await ExternalSubtitle.download(url, to: directory)
+                await MainActor.run { self?.addExternalSubtitle(fileURL: file) }
+            } catch {
+                await MainActor.run {
+                    self?.fail("Téléchargement : \(error.localizedDescription)")
+                }
+            }
+        }
     }
 
     func refreshDevices() {
@@ -130,12 +212,30 @@ final class CastViewModel: ObservableObject {
 
     func cast() {
         guard !isCasting, let media, let device = selectedDevice, let tools else { return }
+
+        // Le décalage est appliqué en régénérant l'ASS : le filtre subtitles n'a pas d'offset.
+        var subtitle = selectedSubtitle
+        if let external = subtitle, external.isExternal, subtitleOffset != 0,
+           let source = externalSources[external.id] {
+            do {
+                let ass = try ExternalSubtitle.normalize(
+                    source: source.source, encoding: source.encoding, offset: subtitleOffset,
+                    ffmpeg: tools.ffmpeg, directory: subtitleDirectory)
+                subtitle = SubtitleTrack(
+                    id: external.id, codec: external.codec, language: external.language,
+                    title: external.title, externalURL: ass)
+            } catch {
+                fail("Sous-titre : \(error.localizedDescription)")
+                return
+            }
+        }
+
         status = .starting
         generation += 1
         let gen = generation
         lastFFmpegLog = ""
         let plan = PlaybackPlanner().plan(
-            media: media, audio: selectedAudio, subtitle: selectedSubtitle)
+            media: media, audio: selectedAudio, subtitle: subtitle)
         do {
             let mime: String
             let announcedSize: Int64?

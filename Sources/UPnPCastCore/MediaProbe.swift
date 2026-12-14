@@ -35,13 +35,17 @@ struct SubtitleTrack: Equatable, Identifiable {
     let codec: String
     let language: String
     let title: String
+    /// Renseigné pour un sous-titre externe, déjà converti en ASS UTF-8.
+    var externalURL: URL? = nil
 
     var isBitmap: Bool { Self.bitmapCodecs.contains(codec) }
     var isSupported: Bool { Self.textCodecs.contains(codec) || isBitmap }
+    var isExternal: Bool { externalURL != nil }
 
     var displayName: String {
         let base = !title.isEmpty ? title : (!language.isEmpty ? language : "Piste \(id)")
-        return "\(base) — \(codec.uppercased())" + (isSupported ? "" : " (non supporté)")
+        let kind = isExternal ? "externe" : codec.uppercased()
+        return "\(base) — \(kind)" + (isSupported ? "" : " (non supporté)")
     }
 }
 

@@ -68,6 +68,30 @@ final class PlaybackPlannerTests: XCTestCase {
         XCTAssertTrue(args.contains("scale=-2:1080"))
     }
 
+    func testExternalSubtitleUsesItsOwnFileWithoutSi() {
+        let external = SubtitleTrack(id: -1, codec: "ass", language: "", title: "film.fr",
+                                     externalURL: URL(fileURLWithPath: "/tmp/abc.ass"))
+        let m = media(subtitles: [])
+        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: external) else {
+            return XCTFail("attendu ffmpeg")
+        }
+        let filter = args.first { $0.contains("subtitles=") } ?? ""
+        XCTAssertTrue(filter.contains("/tmp/abc.ass"))
+        XCTAssertFalse(filter.contains("si="))
+        XCTAssertTrue(args.contains("libx264"))
+    }
+
+    func testExternalSubtitleScales4K() {
+        let external = SubtitleTrack(id: -1, codec: "ass", language: "", title: "film.fr",
+                                     externalURL: URL(fileURLWithPath: "/tmp/abc.ass"))
+        let m = media(height: 2160, subtitles: [])
+        guard case .ffmpeg(let args, _) = planner.plan(media: m, audio: m.audioTracks[0], subtitle: external) else {
+            return XCTFail("attendu ffmpeg")
+        }
+        let filter = args.first { $0.contains("subtitles=") } ?? ""
+        XCTAssertTrue(filter.hasPrefix("scale=-2:1080,"))
+    }
+
     func testFilterPathEscaping() {
         XCTAssertEqual(PlaybackPlanner.escapeFilterPath("/Vidéos/l'été: 1.mkv"),
                        "/Vidéos/l\\\\\\'été\\\\: 1.mkv")

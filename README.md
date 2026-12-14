@@ -79,6 +79,21 @@ l'autorisation « réseau local » (nécessaire pour découvrir la TV et lui ser
 4. Choisir la piste audio et, si besoin, une piste de sous-titres.
 5. Cliquer « Caster ». « Arrêter » coupe la lecture et le serveur local.
 
+### Sous-titres externes
+
+Le bouton **+** à côté du sélecteur de sous-titres ajoute un sous-titre qui n'est pas
+dans la vidéo :
+
+- **Fichier…** : un `.srt`, `.ass`, `.ssa` ou `.vtt` local.
+- **Depuis une URL…** : un lien `http(s)` vers l'un de ces formats (5 Mo maximum).
+
+Le fichier est converti en ASS UTF-8 et incrusté comme une piste intégrée. L'encodage
+est détecté automatiquement (UTF-8, UTF-16, sinon Windows-1252 — fréquent pour les
+`.srt` français). Un **décalage** de -30 à +30 s est disponible quand un sous-titre
+externe est sélectionné, pour resynchroniser.
+
+Les sous-titres externes sont oubliés quand on charge une autre vidéo.
+
 ## Fonctionnement
 
 - **Lecture directe** quand c'est possible : MKV ou MP4/M4V en H.264 avec audio
@@ -96,6 +111,8 @@ l'autorisation « réseau local » (nécessaire pour découvrir la TV et lui ser
 - 4K/HDR : meilleur effort, la conversion réduit à 1080p et ne mappe pas le HDR.
 - Une seule TV à la fois, pas de file d'attente.
 - Les pistes de sous-titres non reconnues (exotiques) sont désactivées dans l'interface.
+- Sous-titres externes : formats texte seulement (SRT, ASS, SSA, VTT), pas les formats
+  image (.sup, .idx/.sub).
 - Avec un VPN ou plusieurs interfaces réseau actives, la découverte SSDP peut ne rien trouver.
 
 ## Tests
