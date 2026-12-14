@@ -1,0 +1,46 @@
+import XCTest
+@testable import UPnPCastCore
+
+final class UPnPTests: XCTestCase {
+    func testParsesSSDPResponse() {
+        let text = "HTTP/1.1 200 OK\r\n" +
+            "LOCATION: http://192.168.49.1:49153/nmrDescription.xml\r\n" +
+            "USN: uuid:550e8400-e29b-41d4-a716-446655440000::urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n"
+        let parsed = SSDP.parseResponse(text)
+        XCTAssertEqual(parsed?.uuid, "550e8400-e29b-41d4-a716-446655440000")
+        XCTAssertEqual(parsed?.location.absoluteString, "http://192.168.49.1:49153/nmrDescription.xml")
+    }
+
+    func testParsesDescriptionAndResolvesRelativeControlURL() {
+        let xml = """
+        <root><device>
+          <friendlyName>PhilipsTv</friendlyName>
+          <serviceList>
+            <service><serviceType>urn:schemas-upnp-org:service:AVTransport:3</serviceType>
+            <controlURL>upnp/control/AVTransport1</controlURL></service>
+          </serviceList>
+        </device></root>
+        """
+        let parsed = DeviceDescription.parse(xml: xml, location: URL(string: "http://192.168.49.1:49153/nmrDescription.xml")!)
+        XCTAssertEqual(parsed?.name, "PhilipsTv")
+        XCTAssertEqual(parsed?.controlURL?.absoluteString, "http://192.168.49.1:49153/upnp/control/AVTransport1")
+    }
+
+    func testDIDLEscapesTitleAndContainsSize() {
+        let didl = DIDL.metadata(title: "Tom & Jerry <2>", url: "http://mac:8791/video.mkv",
+                                 mime: "video/x-matroska", size: 1234, duration: "0:44:27")
+        XCTAssertTrue(didl.contains("Tom &amp; Jerry &lt;2&gt;"))
+        XCTAssertTrue(didl.contains("size=\"1234\""))
+        XCTAssertTrue(didl.contains("duration=\"0:44:27\""))
+        XCTAssertTrue(didl.contains("AVC_MKV_HP_HD_AC3"))
+    }
+
+    func testEnvelopeContainsActionAndBody() {
+        let env = AVTransport.envelope(action: "Play",
+                                       serviceType: "urn:schemas-upnp-org:service:AVTransport:3",
+                                       body: "<Speed>1</Speed>")
+        XCTAssertTrue(env.contains("<u:Play"))
+        XCTAssertTrue(env.contains("<Speed>1</Speed>"))
+        XCTAssertTrue(env.contains("AVTransport:3"))
+    }
+}
