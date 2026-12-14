@@ -116,7 +116,11 @@ final class CastViewModel: ObservableObject {
                 process.onExit = { [weak self] code in
                     Task { @MainActor in
                         guard let self, self.isCasting else { return }
-                        self.fail("ffmpeg s'est arrêté (code \(code)).")
+                        if code == 0 {
+                            self.stop()   // fin normale du flux
+                        } else {
+                            self.fail("ffmpeg s'est arrêté (code \(code)).")
+                        }
                     }
                 }
                 let handle = try process.start(executable: tools.ffmpeg, arguments: arguments)

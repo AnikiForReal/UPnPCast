@@ -131,7 +131,10 @@ final class LocalHTTPServer {
         if let range, range.hasPrefix("bytes=") {
             let spec = range.dropFirst("bytes=".count)
             let bounds = spec.split(separator: "-", omittingEmptySubsequences: false)
-            if let first = bounds.first, let requestedStart = Int64(first) {
+            if bounds.count > 1, bounds[0].isEmpty, let suffix = Int64(bounds[1]) {
+                start = max(0, size - suffix)   // bytes=-N : N derniers octets
+                partial = true
+            } else if let first = bounds.first, let requestedStart = Int64(first) {
                 start = requestedStart
                 if bounds.count > 1, let requestedEnd = Int64(bounds[1]) {
                     end = min(requestedEnd, max(0, size - 1))

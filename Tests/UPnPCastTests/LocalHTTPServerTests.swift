@@ -50,6 +50,11 @@ final class LocalHTTPServerTests: XCTestCase {
         XCTAssertEqual(part.0, 206)
         XCTAssertEqual(part.2, Data(bytes[100..<200]))
         XCTAssertEqual(part.1["Content-Range"], "bytes 100-199/1000")
+
+        let tail = try get(URL(string: base)!, range: "bytes=-100")
+        XCTAssertEqual(tail.0, 206)
+        XCTAssertEqual(tail.2, Data(bytes[900..<1000]))
+        XCTAssertEqual(tail.1["Content-Range"], "bytes 900-999/1000")
     }
 
     func testStreamSource() throws {
