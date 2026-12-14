@@ -66,7 +66,9 @@ xcode-select --install   # ou installer Xcode
 ```
 
 Le projet n'a **aucune dépendance Swift tierce** : `swift build` fonctionne hors ligne.
-Le binaire produit est universel (arm64 + x86_64) et cible macOS 12.
+Le binaire cible macOS 12. Il est universel (arm64 + x86_64) si Xcode complet est
+installé ; avec les seuls Command Line Tools, il est compilé pour l'architecture du Mac
+(les Command Line Tools ne fournissent pas `xcbuild`, requis pour le multi-architecture).
 
 L'application est signée en ad-hoc ; au premier lancement, macOS peut demander
 l'autorisation « réseau local » (nécessaire pour découvrir la TV et lui servir la vidéo).

@@ -42,11 +42,21 @@ if ! command -v swift >/dev/null 2>&1; then
 fi
 done_step "$(swift --version 2>/dev/null | head -1)"
 
-step "Compilation universelle (arm64 + x86_64)"
-if (( QUIET )); then
-  swift build -c release --package-path "$ROOT" --arch arm64 --arch x86_64 >/dev/null
+# --arch multiple passe par xcbuild, livré uniquement avec Xcode complet.
+DEVDIR="$(xcode-select -p 2>/dev/null || true)"
+if [[ "$DEVDIR" == *".app/Contents/Developer"* ]]; then
+  step "Compilation universelle (arm64 + x86_64)"
+  BUILD_ARGS=(-c release --package-path "$ROOT" --arch arm64 --arch x86_64)
 else
-  swift build -c release --package-path "$ROOT" --arch arm64 --arch x86_64
+  step "Compilation native ($(uname -m))"
+  BUILD_ARGS=(-c release --package-path "$ROOT")
+  echo "       ! Xcode complet absent : binaire natif seulement."
+  echo "         Universel : sudo xcode-select -s /Applications/Xcode.app"
+fi
+if (( QUIET )); then
+  swift build "${BUILD_ARGS[@]}" >/dev/null
+else
+  swift build "${BUILD_ARGS[@]}"
 fi
 BINARY="$ROOT/.build/apple/Products/Release/$APP_NAME"
 [[ -x "$BINARY" ]] || BINARY="$ROOT/.build/release/$APP_NAME"
