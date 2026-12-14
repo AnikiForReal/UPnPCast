@@ -46,8 +46,8 @@ final class PlaybackPlannerTests: XCTestCase {
             return XCTFail("attendu ffmpeg")
         }
         let graph = args.first { $0.contains("overlay") } ?? ""
-        XCTAssertTrue(graph.contains("scale=-2:1080"))
-        XCTAssertTrue(graph.contains("[0:4]"))
+        XCTAssertTrue(graph.contains("[0:v:0]scale=-2:1080[base]"))
+        XCTAssertTrue(graph.contains("[0:4]scale=-2:1080[sub]"))
     }
 
     func testAudioLessFileUsesAn() {
@@ -70,8 +70,10 @@ final class PlaybackPlannerTests: XCTestCase {
 
     func testFilterPathEscaping() {
         XCTAssertEqual(PlaybackPlanner.escapeFilterPath("/Vidéos/l'été: 1.mkv"),
-                       "/Vidéos/l\\'été\\: 1.mkv")
+                       "/Vidéos/l\\\\\\'été\\\\: 1.mkv")
         XCTAssertEqual(PlaybackPlanner.escapeFilterPath("/tmp/Film [1080p], x;y.mkv"),
                        "/tmp/Film \\[1080p\\]\\, x\\;y.mkv")
+        XCTAssertEqual(PlaybackPlanner.escapeFilterPath("/tmp/a\\b.mkv"),
+                       "/tmp/a\\\\\\\\b.mkv")
     }
 }

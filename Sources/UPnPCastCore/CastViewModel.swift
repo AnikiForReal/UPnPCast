@@ -21,6 +21,7 @@ final class CastViewModel: ObservableObject {
     private var ffmpeg: FFmpegProcess?
     private var transport: AVTransport?
     private var pollTask: Task<Void, Never>?
+    private var commandTask: Task<Void, Never>?
     private var lastFFmpegLog = ""
     // Incrémenté à chaque cast/arrêt : invalide les tâches en vol.
     private var generation = 0
@@ -178,16 +179,20 @@ final class CastViewModel: ObservableObject {
                 duration: Self.durationString(media.duration),
                 audioCodec: selectedAudio?.codec)
 
-            Task {
+            enqueueTransport {
                 do {
                     try await transport.setURI(url: url, metadata: metadata)
                     try await transport.play()
-                    guard self.generation == gen else { return }
-                    self.status = .casting
-                    self.startPolling(transport: transport, generation: gen)
+                    await MainActor.run {
+                        guard self.generation == gen else { return }
+                        self.status = .casting
+                        self.startPolling(transport: transport, generation: gen)
+                    }
                 } catch {
-                    guard self.generation == gen else { return }
-                    self.fail(error.localizedDescription)
+                    await MainActor.run {
+                        guard self.generation == gen else { return }
+                        self.fail(error.localizedDescription)
+                    }
                 }
             }
         } catch {
@@ -200,7 +205,7 @@ final class CastViewModel: ObservableObject {
         pollTask?.cancel()
         pollTask = nil
         if let transport {
-            Task { try? await transport.stop() }
+            enqueueTransport { try? await transport.stop() }
         }
         transport = nil
         server.stop()
@@ -208,6 +213,16 @@ final class CastViewModel: ObservableObject {
         ffmpeg?.stop()
         ffmpeg = nil
         status = media != nil ? .ready : .idle
+    }
+
+    // Les commandes TV passent par une file sérialisée : un Stop ne peut pas
+    // doubler le Play d'un cast suivant.
+    private func enqueueTransport(_ operation: @escaping () async -> Void) {
+        let previous = commandTask
+        commandTask = Task {
+            _ = await previous?.result
+            await operation()
+        }
     }
 
     private func applyFailure(_ message: String, generation gen: Int) {
@@ -220,7 +235,7 @@ final class CastViewModel: ObservableObject {
         pollTask?.cancel()
         pollTask = nil
         if let transport {
-            Task { try? await transport.stop() }
+            enqueueTransport { try? await transport.stop() }
         }
         transport = nil
         server.stop()

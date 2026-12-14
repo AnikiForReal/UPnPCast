@@ -29,9 +29,10 @@ struct PlaybackPlanner {
     }
 
     static func escapeFilterPath(_ path: String) -> String {
-        path.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
-            .replacingOccurrences(of: ":", with: "\\:")
+        // Le filtergraph et l'option sont parsés deux fois : ' : \ demandent deux niveaux.
+        path.replacingOccurrences(of: "\\", with: "\\\\\\\\")
+            .replacingOccurrences(of: "'", with: "\\\\\\'")
+            .replacingOccurrences(of: ":", with: "\\\\:")
             .replacingOccurrences(of: "[", with: "\\[")
             .replacingOccurrences(of: "]", with: "\\]")
             .replacingOccurrences(of: ",", with: "\\,")

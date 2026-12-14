@@ -75,6 +75,34 @@ final class LocalHTTPServerTests: XCTestCase {
         XCTAssertEqual(response.2, Data(bytes))
     }
 
+    func testSecondStreamClientGets503() throws {
+        let bytes = [UInt8](repeating: 9, count: 8_000_000)
+        let url = try makeFile(bytes: bytes)
+        let handle = try FileHandle(forReadingFrom: url)
+        let server = LocalHTTPServer()
+        server.source = .stream(handle, mime: "video/MP2T")
+        try server.start()
+        defer { server.stop(); try? handle.close() }
+
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = server.port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        _ = withUnsafePointer(to: &addr) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        let request = "GET /stream HTTP/1.1\r\n\r\n"
+        _ = request.withCString { write(fd, $0, strlen($0)) }
+        Thread.sleep(forTimeInterval: 0.3)   // laisse le serveur bloquer sur l'écriture
+
+        let second = try get(URL(string: "http://127.0.0.1:\(server.port)/stream")!)
+        XCTAssertEqual(second.0, 503)
+        close(fd)
+    }
+
     func testServerSurvivesClientDisconnect() throws {
         let bytes = [UInt8](repeating: 7, count: 2_000_000)
         let server = LocalHTTPServer()

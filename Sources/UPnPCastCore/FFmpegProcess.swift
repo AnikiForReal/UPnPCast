@@ -54,9 +54,10 @@ final class FFmpegProcess {
         guard let process else { return }
         self.process = nil
         if process.isRunning { process.terminate() }
-        process.waitUntilExit()
         lock.lock()
         _isRunning = false
         lock.unlock()
+        // Attente hors du thread principal : l'UI ne gèle pas pendant l'arrêt.
+        DispatchQueue.global().async { process.waitUntilExit() }
     }
 }
