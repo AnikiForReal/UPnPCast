@@ -239,7 +239,7 @@ public struct ContentView: View {
                 if model.isTranscoding {
                     ProgressView(value: model.conversionProgress)
                         .controlSize(.small)
-                    Text("Conversion \(Int(model.conversionProgress * 100)) % — avance/retour limité")
+                    Text("Conversion \(Int(model.conversionProgress * 100)) % — un saut recharge le flux")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -250,6 +250,9 @@ public struct ContentView: View {
                     .disabled(!model.canCast)
                 Button(model.isPaused ? "Reprendre" : "Pause") { model.togglePause() }
                     .disabled(model.status != .casting)
+                Button("-10 s") { model.skip(by: -10) }
+                    .disabled(!model.canSeek)
+                    .help("Reculer de 10 secondes")
                 Button("+10 s") { model.skip(by: 10) }
                     .disabled(!model.canSeek)
                     .help("Avancer de 10 secondes")

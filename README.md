@@ -82,7 +82,7 @@ l'autorisation « réseau local » (nécessaire pour découvrir la TV et lui ser
 4. Choisir la piste audio et, si besoin, une piste de sous-titres.
 5. Cliquer « Caster ». « Arrêter » coupe la lecture et le serveur local.
 
-Pendant la lecture : **Pause/Reprendre**, **+10 s**, **volume** (si la TV expose
+Pendant la lecture : **Pause/Reprendre**, **-10 s / +10 s**, **volume** (si la TV expose
 `RenderingControl`), barre de progression. La TV et les langues choisies sont
 mémorisées, et la lecture reprend à l'endroit où vous l'avez quittée (à partir de 30 s).
 
@@ -92,7 +92,7 @@ SDR »…).
 
 ### Avancer et reculer pendant une conversion
 
-Pendant une conversion à la volée, un saut (**+10 s**) relance ffmpeg à la position
+Pendant une conversion à la volée, un saut (**-10 s / +10 s**) relance ffmpeg à la position
 demandée et recaste le flux : la TV recharge la vidéo (brève interruption), puis reprend
 à l'endroit voulu. L'application affiche l'heure réelle du film ; l'horloge de la TV, elle,
 repart de 0 pour le reste du flux.
